@@ -5,10 +5,10 @@ from types import SimpleNamespace
 import pytest
 from telegram import Chat, ChatMemberBanned, ChatMemberLeft, ChatMemberMember, ChatMemberUpdated, Update
 from telegram import User as TgUser
-from telegram.error import BadRequest
+from telegram.error import BadRequest, Forbidden, NetworkError, TimedOut
 
 from ban_sync_bot import bot as botmod
-from ban_sync_bot.bot import GroupResolver, build_application, on_chat_member
+from ban_sync_bot.bot import GroupResolver, build_application, on_chat_member, on_error
 
 CHANNEL, LINKED, MAPPED, USER = -1001, -1002, -1003, 42
 NOW = datetime.datetime.now(datetime.UTC)
@@ -147,3 +147,21 @@ def test_main_refuses_bad_config(monkeypatch, env):
         monkeypatch.setenv(k, v)
     with pytest.raises(SystemExit):
         botmod.main()
+
+
+def errors_logged(error, caplog):
+    caplog.clear()
+    asyncio.run(on_error(None, SimpleNamespace(error=error)))
+    return [(r.levelname, r.exc_info is not None) for r in caplog.records if r.name == "ban_sync_bot.bot"]
+
+
+@pytest.mark.parametrize("error", [NetworkError("httpx.ConnectError: "), TimedOut()])
+def test_network_errors_are_one_warning_line(error, caplog):
+    # 连不上 Telegram 时库会自动重试：只记一行警告，不打印堆栈
+    assert errors_logged(error, caplog) == [("WARNING", False)]
+
+
+@pytest.mark.parametrize("error", [BadRequest("Chat not found"), Forbidden("bot was kicked"), ValueError("bug")])
+def test_other_errors_keep_the_traceback(error, caplog):
+    # BadRequest 在库里也是 NetworkError 的子类，但它是请求被拒绝，要照常报错
+    assert errors_logged(error, caplog) == [("ERROR", True)]
