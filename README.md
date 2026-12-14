@@ -1,120 +1,195 @@
-# Telegram Channel to Group Ban Sync Bot
+# 频道封禁同步 Telegram Bot
 
-本项目是一个用于 Telegram 频道与关联讨论组同步封禁/解封用户的机器人。
+Telegram 频道的评论区是一个单独的讨论群：在频道里封禁的人，照样能在评论区发言。这个 bot 替你在群里补上同一个操作：
 
-## 功能介绍
+- **同步封禁**：有人在频道里被封禁时，在对应的群里也封禁他，并删除他在群里的所有消息。
+- **同步解封**：在频道里解除封禁时，在群里也解除（只解除封禁，不会把群里的普通成员踢出去）。
+- **自动找到讨论群**：默认用频道设置里绑定的讨论群；也可以用 `CHANNEL_GROUP_MAP` 指定，一个 bot 可以同时服务多个频道。
 
-- **自动检测与同步封禁 (Ban)**：当用户在 Telegram 频道中被封禁时，Bot 会在 0.5 秒内自动在关联的聊天群组中将其封禁，并清理其在群组中的所有历史消息。
-- **自动检测与同步解封 (Unban)**：当用户在 Telegram 频道中被解除封禁时，Bot 会自动在群组中执行解封操作，使其可重新加群。
-- **关联群组自动检测**：支持调用 API 自动获取频道正式绑定的讨论群组。
-- **自定义映射支持**：支持配置静态的 `CHANNEL_GROUP_MAP`，适用于没有正式通过 Telegram 频道设置绑定、但实际需要同步封禁的群组。
-- **Docker 容器化部署**：采用 Docker Compose 构建与运行，配置简单，防崩溃自动重启。
+## 权限设置
 
----
+1. 在 @BotFather 用 `/newbot` 创建 bot，拿到 token。
+2. **频道**：把 bot 设为管理员（任意权限即可，bot 要是管理员才收得到频道的成员变化）。
+3. **群**：把 bot 设为管理员，开启“封禁成员 / Ban users”和“删除消息 / Delete messages”两项权限。
+4. **频道和群的对应关系**，两种方式任选：
+   - 在频道设置的“讨论 / Discussion”里绑定这个群（推荐），不用另外配置；
+   - 在 `.env` 的 `CHANNEL_GROUP_MAP` 里写明频道 ID 和群 ID，适用于没有绑定、或者想同步到另一个群的情况。频道和超级群的 ID 是 `-100` 开头的数字，可以把频道消息转发给 [@RawDataBot](https://t.me/RawDataBot) 查看。
 
-## 准备工作
+讨论群的 ID 查到后缓存在内存里。换绑了讨论群，重启 bot 才会生效。
 
-### 1. 创建 Telegram Bot
-1. 在 Telegram 中搜索并私聊 [@BotFather](https://t.me/BotFather)。
-2. 发送 `/newbot` 指令，按照提示输入机器人的名字和用户名。
-3. 创建成功后，获取 Bot Token (形如 `123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ`) 并记录。
+## 部署（Docker Compose）
 
-### 2. 配置群组和频道权限
-为了让机器人正常获取状态并执行封禁操作，请确保进行以下设置：
+镜像发布在 GHCR：`ghcr.io/shadowsside/ban-sync-bot`，同时有 amd64 和 arm64 两种架构。
 
-*   **频道设置**：
-    1. 将机器人作为管理员 (Administrator) 添加进频道。
-    2. 至少开启权限 **"发布消息 / Post messages"** (或管理聊天相关权限)，机器人才能获取频道成员的状态变化 (`chat_member` 权限)。
-*   **群组设置**：
-    1. 将机器人作为管理员 (Administrator) 添加进绑定的聊天群组。
-    2. 必须开启 **"封禁成员 / Ban users"** 和 **"删除消息 / Delete messages"** 权限。
-*   **关联配置**：
-    *   **方式一 (自动检测，推荐)**：在频道设置的 **"讨论区 / Discussion"** 中，正式绑定该群组。此时无需手动配置映射，Bot 会自动识别。
-    *   **方式二 (静态映射)**：若未绑定或希望映射到其他群组，请查阅下方 [静态映射配置](#静态映射配置) 获取频道和群组的 ID。
+| 标签 | 内容 |
+| --- | --- |
+| `latest` | 最新的正式版（默认） |
+| `vX.Y.Z` | 某个固定版本，比如 `v0.1.0` |
+| `dev` | `DEV` 分支的最新代码，合并到 `main` 之前在服务器上试新功能用 |
 
----
+镜像是公开的，不用登录 GHCR 就能拉取。
 
-## 部署步骤 (Ubuntu 24.04)
+在服务器上建一个目录，下载 `compose.yaml`，再把 [.env.example](.env.example) 下载成 `.env`：
 
-### 1. 获取项目代码
-将本项目代码拷贝至您的 Ubuntu 24.04 服务器目录（例如 `/opt/ban_sync_bot`）。
-
-### 2. 创建并编辑配置文件
-复制 `.env.example` 命名为 `.env`：
 ```bash
-cp .env.example .env
+mkdir -p ~/ban-sync-bot && cd ~/ban-sync-bot
 ```
-使用您喜爱的编辑器（例如 `nano` 或 `vim`）修改 `.env`：
+
 ```bash
-nano .env
-```
-配置项说明：
-```env
-# 填入您从 @BotFather 获取的 Token
-TELEGRAM_BOT_TOKEN=123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ
-
-# 静态映射配置 (默认 '{}'，仅在不正式绑定讨论组时使用)
-CHANNEL_GROUP_MAP='{}'
-
-# 日志级别
-LOG_LEVEL=INFO
+curl -fsSLO https://raw.githubusercontent.com/ShadowsSide/ban-sync-bot/main/compose.yaml
 ```
 
-### <a id="静态映射配置"></a>静态映射配置 (可选)
-如果使用**方式二**自定义映射，可以在 `.env` 的 `CHANNEL_GROUP_MAP` 传入 JSON 字符串。
-> **提示**：Telegram 频道和超级群组的 ID 通常是以 `-100` 开头的 13 位数字（例如 `-1001234567890`）。
-> 您可以通过将 [@RawDataBot](https://t.me/RawDataBot) 邀请进您的频道/群组，或转发频道消息给它来快速获取 Chat ID。
-
-配置示例：
-```env
-CHANNEL_GROUP_MAP='{"-1001111111111": -1002222222222, "-1003333333333": -1004444444444}'
-```
-
-### 3. 安装 Docker & Docker Compose
-如果在 Ubuntu 24.04 上还没有安装 Docker，请运行以下命令进行安装：
 ```bash
-# 更新软件源
-sudo apt-get update
-
-# 安装 docker 引擎和 docker-compose 插件
-sudo apt-get install -y docker.io docker-compose-v2
-
-# 启动并设置开机自启
-sudo systemctl enable --now docker
+curl -fsSL -o .env https://raw.githubusercontent.com/ShadowsSide/ban-sync-bot/main/.env.example && chmod 600 .env
 ```
 
-### 4. 启动机器人
-在项目根目录下，使用 Docker Compose 启动容器：
+把 `.env` 里的 `TELEGRAM_BOT_TOKEN` 换成 @BotFather 给的 token，然后启动：
+
 ```bash
-# 后台启动并自动构建镜像
-sudo docker compose up -d --build
+docker compose pull && docker compose up -d
 ```
 
-### 5. 查看日志与状态
-检查机器人运行状态：
 ```bash
-sudo docker compose ps
+docker compose logs -f bot
 ```
-查看实时运行日志：
+
+- 要固定版本，在 `.env` 里写 `BAN_SYNC_BOT_IMAGE=ghcr.io/shadowsside/ban-sync-bot:v0.1.0`；想试 `DEV` 上的新功能就写 `:dev`。
+- 不想用发布的镜像，也可以在仓库目录里用源码构建：`docker compose up -d --build`。
+- 容器以非 root 用户运行，根文件系统只读，去掉了所有 Linux capabilities；bot 只发出站请求，不需要映射端口，也不存数据。
+- 镜像带健康检查：bot 每 30 秒更新一次心跳文件，超过 120 秒没更新时 `docker compose ps` 显示 `unhealthy`。Docker 只标记状态，不会自动重启。
+- 日志按 10 MB × 3 个文件轮转。
+
+### 升级
+
 ```bash
-sudo docker compose logs -f
+docker compose pull && docker compose up -d
 ```
 
-### 6. 停止机器人
-如果需要停止服务：
+固定了版本的，先把 `.env` 里的 `BAN_SYNC_BOT_IMAGE` 改成新版本号再执行。要回滚，就改回旧版本号再执行一次。停止用 `docker compose down`。
+
+### 本地直接运行（不用 Docker）
+
+需要 Python 3.14+。macOS 自带的 `python3` 是 3.9，请用 `brew install python@3.14` 安装后用 `python3.14` 建虚拟环境。
+
 ```bash
-sudo docker compose down
+python3.14 -m venv .venv
 ```
 
----
+```bash
+.venv/bin/pip install --require-hashes -r requirements.txt
+```
 
-## 常见问题 (FAQ)
+```bash
+cp .env.example .env   # 然后填入 TELEGRAM_BOT_TOKEN
+```
 
-1.  **为什么在频道封禁了用户，群组中没有反应？**
-    *   请检查 Bot 是否拥有频道和群组的**管理员权限**（特别是群组的 **Ban users** 和频道监控权限）。
-    *   检查日志 `sudo docker compose logs`，查看是否有 `Forbidden` 或 `Unauthorized` 报错，若有，说明权限配置有误。
-    *   确认频道的“讨论区”是否正确绑定了群组。如未绑定，需在 `.env` 中正确配置 `CHANNEL_GROUP_MAP`。
+```bash
+.venv/bin/python -m ban_sync_bot
+```
 
-2.  **动态检测关联群组的缓存逻辑是什么？**
-    *   Bot 第一次收到某频道的状态更新时，会通过 API 查询其绑定的 `linked_chat_id`，并缓存在内存中，后续事件将直接读取缓存，以减少 API 请求次数，防止被 Telegram 限频 (Rate limit)。
-    *   若更改了频道的绑定讨论组，重启 Docker 容器即可清空缓存：`sudo docker compose restart`。
+## 配置
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `TELEGRAM_BOT_TOKEN` | — | 必填 |
+| `CHANNEL_GROUP_MAP` | `{}` | 频道 ID → 群 ID 的 JSON，如 `{"-1001111111111": -1002222222222}`；写在这里的频道优先用它，其余用频道绑定的讨论群。格式写错时启动报错 |
+| `LOG_LEVEL` | `INFO` | 日志级别 |
+| `TELEGRAM_API_URL` | `https://api.telegram.org/bot` | 自建 Bot API 服务器的地址 |
+| `BAN_SYNC_BOT_IMAGE` | `ghcr.io/shadowsside/ban-sync-bot:latest` | Docker Compose 使用的镜像（只在 compose 里用） |
+
+## 常见问题
+
+**频道里封禁了，群里没反应？**
+
+- 看日志：`docker compose logs bot`。有 `Failed to sync` 和 `Not enough rights`，说明 bot 在群里缺权限；有 `no linked discussion group`，说明频道没绑定讨论群，也不在 `CHANNEL_GROUP_MAP` 里。
+- 日志里连 `Channel …: ban user …` 都没有：bot 不是频道管理员，收不到成员变化。
+- 只有管理员在频道里封禁某人才会触发；用户自己退出频道不算封禁。
+
+## 开发
+
+日常开发在 `DEV` 分支上提交；`main` 只通过 `DEV → main` 的 PR 更新。
+
+```bash
+.venv/bin/pip install --require-hashes -r requirements-dev.txt
+```
+
+推送前在本机跑和 CI 相同的检查：
+
+```bash
+.venv/bin/pytest -q && .venv/bin/ruff check .
+```
+
+### 提交前检查（prek）
+
+用 [prek](https://github.com/j178/prek) 在 `git commit` 时自动跑几秒内能完成的检查（配置在 [.pre-commit-config.yaml](.pre-commit-config.yaml)，与 pre-commit 格式相同）：行尾空白和文件末尾换行、YAML/TOML 语法、ruff、compileall、锁文件是否和 `*.in` 同步（只在改了 `requirements*` 时跑，需要联网）、改了 `.github/` 时跑 zizmor 和 actionlint。pytest 不在里面，推送前手动跑。
+
+prek 和 zizmor 已在 `requirements-dev.txt` 里，装好开发依赖后在仓库里安装一次 hook：
+
+```bash
+.venv/bin/prek install
+```
+
+actionlint 没放进锁文件（PyPI 上的包要在安装时另外下载二进制），本机用 Homebrew 装；没装时这一项会跳过，CI 里照样检查：
+
+```bash
+brew install actionlint shellcheck
+```
+
+手动对所有文件跑一遍：
+
+```bash
+.venv/bin/prek run --all-files
+```
+
+### CI 与发布
+
+CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在 GitHub 托管的 runner 上运行（x64 用 `ubuntu-latest`，arm64 用 `ubuntu-24.04-arm`）：
+
+- **什么时候跑**：推送 `DEV`、推送 `v*` 标签、提到 `main` 或 `DEV` 的 PR。只改 Markdown 的不跑；`DEV → main` 的 PR 跳过（推送 `DEV` 时已经对同一个提交跑过）；推送 `main` 不跑。
+- **测试**：锁文件是否最新、ruff、pytest。
+- **workflow 检查**（[.github/workflows/workflow-lint.yml](.github/workflows/workflow-lint.yml)）：只在改了 `.github/`、`.pre-commit-config.yaml` 或开发依赖时运行。[zizmor](https://docs.zizmor.sh/) 查安全问题（配置 [.github/zizmor.yml](.github/zizmor.yml)，接受 `@v7` 这样的版本标签），actionlint 查语法和 `run:` 脚本。
+- **权限**：workflow 顶层 `permissions: {}`，每个任务写明自己需要的权限；所有 checkout 都不保留 git 凭据（`persist-credentials: false`），没有任务需要用 git 推送。
+- **冒烟测试**：两种架构分别在原生机器上构建镜像，用 [ci/mock_bot_api.py](ci/mock_bot_api.py) 模拟 Telegram，把 bot 真正启动起来，检查启动日志里的版本号、架构和 Python 版本、非 root、健康检查、`docker compose stop` 正常退出、token 不出现在日志里。
+- **发布**：测试和冒烟测试都通过后才发布到 GHCR。推送 `DEV` → `:dev`；推送 `vX.Y.Z` 标签 → `:vX.Y.Z`，正式版（不带 `-`）同时更新 `:latest`，预发布（如 `v0.2.0-rc1`）不动 `latest`。
+- **Docker Hub（可选）**：在仓库 Settings → Secrets and variables → Actions 里添加变量 `DOCKERHUB_USERNAME` 和密钥 `DOCKERHUB_TOKEN` 后，同样的标签也会推送到 `docker.io/<用户名>/ban-sync-bot`。没设置时不推送。
+- **旧镜像不清理**：公开镜像在 GHCR 上的存储和流量免费，旧版本留着不删。不要在网页上手动删没有标签的版本：多架构镜像的各架构子版本也没有标签，会被误删。
+
+**Action 版本**：workflow 里的 Action 一律用 `@v7` 这样的版本标签，由 Dependabot 每月合成一个 PR 更新。
+
+**发版**：`DEV → main` 的 PR 合并后，在 `main` 的合并提交上打签名标签并推送。版本号就是 git 标签，不另设 VERSION 文件：
+
+```bash
+git fetch origin && git tag -s v0.1.0 -m v0.1.0 origin/main
+```
+
+```bash
+git push origin v0.1.0
+```
+
+### 依赖与锁文件
+
+| 文件 | 内容 | 是否手改 |
+| --- | --- | --- |
+| `requirements.in` | 运行依赖的版本范围 | 手改 |
+| `requirements-dev.in` | 运行依赖 + 开发工具（pytest、ruff、pip-tools、zizmor、prek），版本受 `requirements.txt` 约束 | 手改 |
+| `requirements.txt` / `requirements-dev.txt` | pip-compile 生成的锁文件，固定版本并带哈希 | 不要手改 |
+
+Docker 镜像和 CI 都按锁文件安装（`--require-hashes`），每次构建装到的依赖完全一致。
+
+Dependabot 的 PR 都开到 DEV：pip 依赖和基础镜像每周一检查，Action 每月检查；新版本发布 7 天后才提 PR（`cooldown`），避开发布后很快被撤回的恶意版本。没有开启 Dependabot 安全更新（它只能开到 `main`），安全修复也会晚 7 天进来；看到漏洞告警且情况紧急时手动升级。
+
+改了 `*.in` 之后重新生成锁文件（CI 会检查锁文件是否和 `*.in` 一致）：
+
+```bash
+.venv/bin/pip-compile -q --generate-hashes --strip-extras --allow-unsafe -o requirements.txt requirements.in
+```
+
+```bash
+.venv/bin/pip-compile -q --generate-hashes --strip-extras --allow-unsafe -o requirements-dev.txt requirements-dev.in
+```
+
+想主动把所有依赖升到范围内的最新版，在上面两条命令里加 `--upgrade`。
+
+## 许可证
+
+[MIT](LICENSE)

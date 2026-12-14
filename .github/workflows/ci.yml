@@ -1,0 +1,335 @@
+name: CI
+
+# 发布方式：DEV 推送 → :dev；推送 v* 标签 → 同名镜像，正式版（不带 -，如 v1.2.0）同时更新 latest。
+# main 推送不触发：main 只通过 DEV → main 的 PR 更新，PR 上已经跑过同样的检查；发版在 main 的合并提交上打标签。
+# 只改 Markdown 文档的推送和 PR 不跑（标签推送不受 paths-ignore 影响）
+on:
+  push:
+    branches: [DEV]
+    tags: ["v*"]
+    paths-ignore: ["**.md"]
+  pull_request:
+    # DEV：Dependabot 的依赖更新 PR 开到 DEV，也要跑 CI
+    branches: [main, DEV]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+# 默认不给任何权限，每个任务在下面写明自己需要的
+permissions: {}
+
+env:
+  # 各架构的镜像按摘要推送、不打标签，publish 合并成多架构清单后再打标签；
+  # 被新 dev 替换下来的旧版本不清理：公开镜像在 GHCR 上免费（见 README）
+  IMAGE: ghcr.io/shadowsside/ban-sync-bot
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# changes 先判断这次要不要跑；之后 test 与 docker（amd64、原生 arm64）三个任务互不依赖，并行运行；
+# 全部通过后 publish 合并发布。
+jobs:
+  # 跳过本仓库 DEV → main 的 PR，其余一律照常跑：PR 的头就是 DEV 最新提交，推送时已经跑过。
+  # 合并后 DEV 快进到合并提交不用在这里处理：前后代码相同，paths-ignore 看到的改动为空，不会触发运行
+  changes:
+    name: Decide whether to run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # 只读事件里的字段，不需要 token 权限
+    permissions: {}
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - id: check
+        env:
+          PR_HEAD_REF: ${{ github.head_ref }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          run=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$PR_HEAD_REF" = DEV ] && [ "$PR_HEAD_REPO" = "$GITHUB_REPOSITORY" ]; then
+            run=false
+            echo "::notice::DEV 发来的 PR：推送到 DEV 时已对同一个提交跑过，跳过"
+          fi
+          echo "run=$run" | tee -a "$GITHUB_OUTPUT"
+
+  test:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    name: Test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read  # checkout
+    strategy:
+      fail-fast: false
+      matrix:
+        # 与 Dockerfile、pyproject.toml 和本机开发用的版本一致
+        python-version: ["3.14"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # 不用 setup-python 的 pip 缓存：发布镜像的 workflow 里用 Actions 缓存有缓存投毒风险（zizmor cache-poisoning）
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      # 装进工作目录里的 venv，和本机开发的方式一致
+      - name: Install dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --require-hashes -r requirements.txt -r requirements-dev.txt
+      - name: Lock files up to date
+        # 改了 *.in 却没重新生成锁文件时失败
+        run: |
+          .venv/bin/pip-compile -q --generate-hashes --strip-extras --allow-unsafe -o requirements.txt requirements.in
+          .venv/bin/pip-compile -q --generate-hashes --strip-extras --allow-unsafe -o requirements-dev.txt requirements-dev.in
+          git diff --exit-code -- requirements.txt requirements-dev.txt
+      - name: Lint
+        run: .venv/bin/ruff check .
+      - name: Test
+        run: .venv/bin/pytest -q
+
+  docker:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    name: Docker smoke test (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read  # checkout
+      packages: write  # 推送各架构的中间镜像（只在 DEV 和 v* 标签推送时，PR 不推送）
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # GitHub 托管 runner；arm64 在原生 ARM 机器上构建并运行，不用 QEMU 模拟
+          - arch: amd64
+            runner: ubuntu-latest
+            uname: x86_64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            uname: aarch64
+    # 项目名和本地镜像名都带上仓库、架构和运行编号，同一个 Docker 上多次运行也互不覆盖；结束后清理
+    env:
+      COMPOSE_PROJECT_NAME: ban-sync-bot-ci-${{ matrix.arch }}-${{ github.run_id }}
+      COMPOSE_FILE: compose.yaml:ci/compose.ci.yaml
+      # 冒烟测试用刚构建的镜像，不去拉 compose.yaml 默认的 GHCR 镜像
+      BAN_SYNC_BOT_IMAGE: ban-sync-bot-ci:${{ github.run_id }}-${{ matrix.arch }}
+      # run 脚本里用环境变量，不直接展开 ${{ }}
+      ARCH: ${{ matrix.arch }}
+      UNAME: ${{ matrix.uname }}
+    steps:
+      - name: Runner is native ${{ matrix.uname }}
+        run: |
+          echo "runner machine: $(uname -m)"
+          [ "$(uname -m)" = "$UNAME" ]
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      # 写进镜像的版本号（ban_sync_bot/version.py）：标签推送为标签名，其余为 dev；两次构建要传同样的值，推送时才命中缓存
+      - name: Image version
+        id: version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version=dev; fi
+          [[ "$version" =~ ^(dev|v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)$ ]]
+          commit="${GITHUB_SHA:0:7}"
+          echo "image version: ${version} (${commit})"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "commit=${commit}" >> "$GITHUB_OUTPUT"
+      - name: Build image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          tags: ${{ env.BAN_SYNC_BOT_IMAGE }}
+          build-args: |
+            BAN_SYNC_BOT_VERSION=${{ steps.version.outputs.version }}
+            BAN_SYNC_BOT_COMMIT=${{ steps.version.outputs.commit }}
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+
+      - name: Image architecture is ${{ matrix.arch }}
+        run: |
+          arch=$(docker image inspect -f '{{.Architecture}}' "$BAN_SYNC_BOT_IMAGE")
+          echo "image architecture: ${arch}"
+          [ "$arch" = "$ARCH" ]
+
+      - name: Prepare .env
+        run: |
+          {
+            echo "TELEGRAM_BOT_TOKEN=0:ci-dummy-token"
+            echo "TELEGRAM_API_URL=http://telegram:8081/bot"
+          } > .env
+          docker compose config --quiet
+
+      - name: Start bot and wait until it is running
+        run: |
+          docker compose up -d --no-build
+          for i in $(seq 1 60); do
+            if docker compose logs bot | grep -q "started as @ci_ban_sync_bot"; then
+              echo "bot started after ${i}s"; exit 0
+            fi
+            sleep 1
+          done
+          echo "bot did not start within 60s"; docker compose logs; exit 1
+
+      - name: Startup log shows the image version
+        env:
+          WANT: "ban-sync-bot ${{ steps.version.outputs.version }} (${{ steps.version.outputs.commit }}) started"
+        run: docker compose logs bot | grep -F "$WANT"
+
+      - name: Container is native and non-root
+        run: |
+          machine=$(docker compose exec -T bot uname -m)
+          echo "container machine: ${machine}"
+          [ "$machine" = "$UNAME" ]
+          uid=$(docker compose exec -T bot id -u)
+          echo "container uid: ${uid}"
+          [ "$uid" != 0 ]
+          # 镜像里的 Python 必须与 Dockerfile 固定的补丁版本一致
+          want=$(sed -n 's/^FROM python:\([0-9.]*\)-slim@sha256:.*/\1/p' Dockerfile)
+          got=$(docker compose exec -T bot python -c "import platform; print(platform.python_version())")
+          echo "python in image: ${got} (Dockerfile pins ${want})"
+          [ -n "$want" ] && [ "$got" = "$want" ]
+
+      - name: Health check is configured and reports healthy
+        run: |
+          docker image inspect -f '{{json .Config.Healthcheck}}' "$BAN_SYNC_BOT_IMAGE" | tee /dev/stderr | grep -q 'ban_sync_bot.healthcheck'
+          docker compose exec -T bot python -m ban_sync_bot.healthcheck
+          # 心跳过期要报 unhealthy（用负的上限代替等待文件变旧）
+          ! docker compose exec -T -e BAN_SYNC_BOT_HEARTBEAT_MAX_AGE=-1 bot python -m ban_sync_bot.healthcheck
+
+      - name: docker compose stop exits quickly with code 0
+        run: |
+          start=$(date +%s)
+          docker compose stop -t 20 bot
+          elapsed=$(( $(date +%s) - start ))
+          code=$(docker inspect -f '{{.State.ExitCode}}' "$(docker compose ps -aq bot)")
+          echo "stopped in ${elapsed}s, exit code ${code}"
+          docker compose logs bot | tail -n 10
+          docker compose logs bot | grep -q "Application.stop() complete"
+          [ "$code" -eq 0 ]
+          [ "$elapsed" -lt 10 ]
+
+      - name: Bot token never appears in logs
+        run: |
+          if docker compose logs | grep -n "ci-dummy-token"; then
+            echo "bot token leaked into logs"; exit 1
+          fi
+
+      # 冒烟测试全部通过后才推送：只有能启动的镜像会进入仓库
+      # 只为会被发布的运行推送：DEV 推送和 v* 标签推送
+      - name: Log in to GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 按摘要推送、不打标签（同一个 builder 刚构建过，全部命中缓存，不会重新构建）；
+      # 不生成构建证明：否则每个镜像多出 unknown/unknown 条目
+      - name: Push per-architecture image by digest
+        id: push
+        if: github.event_name == 'push'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            BAN_SYNC_BOT_VERSION=${{ steps.version.outputs.version }}
+            BAN_SYNC_BOT_COMMIT=${{ steps.version.outputs.commit }}
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=${{ matrix.arch }}
+
+      - name: Save digest
+        if: github.event_name == 'push'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          mkdir -p "$RUNNER_TEMP/digests"
+          echo "$DIGEST" > "$RUNNER_TEMP/digests/$ARCH"
+
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push'
+        with:
+          name: digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Dump logs on failure
+        if: failure()
+        run: docker compose logs || true
+
+      - name: Clean up
+        if: always()
+        run: |
+          docker compose down -v --remove-orphans || true
+          docker image rm "$BAN_SYNC_BOT_IMAGE" || true
+
+  # 把两个架构的镜像合并成多架构清单，并打上标签：
+  #   DEV 推送    → ban-sync-bot:dev
+  #   v* 标签推送 → ban-sync-bot:<标签名>；正式版（不带 -）同时 :latest，预发布（v1.3.0-rc1）不动 latest
+  # 测试也要通过才发布：部署默认拉 latest，有问题的版本会直接到服务器上
+  # Docker Hub 可选：设置了变量 DOCKERHUB_USERNAME 和密钥 DOCKERHUB_TOKEN 才推送同样的标签
+  publish:
+    name: Publish multi-arch image
+    needs: [test, docker]
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/DEV' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write  # 合并多架构清单并打标签
+    env:
+      DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+    steps:
+      - uses: docker/setup-buildx-action@v4
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Log in to Docker Hub
+        if: env.DOCKERHUB_USERNAME != ''
+        uses: docker/login-action@v4
+        with:
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/digests
+      - name: Publish image
+        run: |
+          sources=()
+          for arch in amd64 arm64; do
+            sources+=("$IMAGE@$(cat "$RUNNER_TEMP/digests/$arch")")
+          done
+          if [ "$GITHUB_REF_TYPE" = branch ]; then
+            names=(dev)
+          else
+            if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+              echo "tag '${GITHUB_REF_NAME}' is not vX.Y.Z or vX.Y.Z-pre"; exit 1
+            fi
+            names=("$GITHUB_REF_NAME")
+            case "$GITHUB_REF_NAME" in *-*) ;; *) names+=(latest) ;; esac
+          fi
+          repos=("$IMAGE")
+          if [ -n "$DOCKERHUB_USERNAME" ]; then repos+=("docker.io/$DOCKERHUB_USERNAME/ban-sync-bot"); fi
+          tags=()
+          for repo in "${repos[@]}"; do
+            for name in "${names[@]}"; do tags+=(-t "$repo:$name"); done
+          done
+          echo "publishing: ${tags[*]}"
+          docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+          docker buildx imagetools inspect "$IMAGE:${names[0]}"

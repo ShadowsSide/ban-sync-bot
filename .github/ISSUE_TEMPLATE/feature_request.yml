@@ -1,0 +1,23 @@
+name: 功能建议 / Feature request
+description: 改进现有功能或提出新功能 / Improve something or propose a feature
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决什么问题 / What problem should this solve
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 希望的做法 / Proposed behavior
+      description: 新的行为、命令或配置项长什么样 / What the new behavior, command or setting would look like
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: 其他 / Anything else

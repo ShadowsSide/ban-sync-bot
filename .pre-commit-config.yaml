@@ -1,0 +1,57 @@
+# 提交前检查，用 prek 运行（与 pre-commit 同一个配置格式，换回 pre-commit 也不用改这个文件）。
+# 安装：.venv/bin/prek install；手动跑全部：.venv/bin/prek run --all-files（见 README「开发」）
+# 只放几秒内能跑完的检查；完整测试（pytest）留给推送前手动跑和 CI。
+# 工具都用 .venv 里按锁文件安装的版本（与 CI 一致），不另外下载。
+repos:
+  - repo: builtin
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-toml
+      - id: check-merge-conflict
+
+  - repo: local
+    hooks:
+      - id: ruff
+        name: ruff check
+        entry: .venv/bin/ruff check --force-exclude
+        language: system
+        types: [python]
+
+      - id: compileall
+        name: compileall
+        entry: .venv/bin/python -m compileall -q
+        language: system
+        types: [python]
+
+      # 与 CI 的检查相同：重新生成锁文件，内容有变化就失败（生成好的文件留在工作区，检查后加进提交即可）。需要联网
+      - id: lockfiles
+        name: requirements*.txt 与 *.in 同步
+        entry: >-
+          sh -c 'before=$(cat requirements.txt requirements-dev.txt | shasum) &&
+          .venv/bin/pip-compile -q --generate-hashes --strip-extras --allow-unsafe -o requirements.txt requirements.in 2>/dev/null &&
+          .venv/bin/pip-compile -q --generate-hashes --strip-extras --allow-unsafe -o requirements-dev.txt requirements-dev.in 2>/dev/null &&
+          after=$(cat requirements.txt requirements-dev.txt | shasum) &&
+          if [ "$before" != "$after" ]; then echo "锁文件已按 *.in 重新生成，请检查后加进提交"; exit 1; fi'
+        language: system
+        files: ^requirements(-dev)?\.(in|txt)$
+        pass_filenames: false
+
+      # --offline：跳过需要 GitHub API 的检查，CI 里的 workflow-lint 会跑完整检查
+      - id: zizmor
+        name: zizmor
+        entry: .venv/bin/zizmor --offline --persona regular --config .github/zizmor.yml .github/workflows/
+        language: system
+        files: ^\.github/
+        pass_filenames: false
+
+      # actionlint 不在锁文件里（见 requirements-dev.in 的说明）：本机用 brew install actionlint shellcheck，没装就跳过
+      - id: actionlint
+        name: actionlint
+        entry: >-
+          sh -c 'command -v actionlint >/dev/null || { echo "actionlint 未安装，跳过（brew install actionlint shellcheck）"; exit 0; };
+          exec actionlint'
+        language: system
+        files: ^\.github/workflows/
+        pass_filenames: false

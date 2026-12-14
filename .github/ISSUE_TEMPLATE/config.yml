@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 部署与配置说明 / Deployment and settings
+    url: https://github.com/ShadowsSide/ban-sync-bot/blob/main/README.md#%E9%85%8D%E7%BD%AE
+    about: 部署、权限和配置项，先看 README / Check the README first

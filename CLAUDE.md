@@ -1,0 +1,20 @@
+# ban-sync-bot
+
+频道里有人被封禁 / 解封时，在对应的群里也封禁（删除消息）/ 解封。通用约定见上一级的 `tg-bot/CLAUDE.md`；这里只写本仓库特有的。
+
+## 结构
+
+- `ban_sync_bot/bot.py`：`on_chat_member` 处理频道的 `chat_member` 更新；`GroupResolver` 找对应的群（`CHANNEL_GROUP_MAP` 优先，其次频道绑定的讨论群，查到才缓存）。
+- `ban_sync_bot/config.py`：解析 `CHANNEL_GROUP_MAP`，写错时启动报错（`SystemExit`）。
+- `ban_sync_bot/healthcheck.py`、`version.py`：和 anti-tracking-bot 同一套写法，环境变量前缀 `BAN_SYNC_BOT_`。
+- 不存数据，没有挂载卷；容器根文件系统只读。
+
+## 要点
+
+- `run_polling(allowed_updates=[Update.CHAT_MEMBER])`：Telegram 只发订阅了的更新，去掉它 bot 就什么都收不到（`tests/test_bot.py` 有检查）。
+- 环境变量名 `TELEGRAM_BOT_TOKEN`、`CHANNEL_GROUP_MAP` 沿用最早的部署，服务器上已有的 `.env` 不用改。
+- httpx 的日志级别设为 WARNING：它的 INFO 日志会打印带 token 的请求地址（CI 冒烟测试检查 token 不出现在日志里）。
+
+## 测试
+
+`.venv/bin/pytest -q && .venv/bin/ruff check .`。`tests/test_bot.py` 用真实的 telegram 对象构造 `chat_member` 更新，配一个记录请求的假 bot，不需要 token 和网络；容器级别的启动、健康检查、停止在 CI 的冒烟测试里（`ci/mock_bot_api.py`）。

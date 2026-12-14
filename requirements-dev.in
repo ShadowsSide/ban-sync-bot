@@ -1,0 +1,12 @@
+# 开发依赖；包含运行依赖，并与镜像里的版本保持一致
+-c requirements.txt
+-r requirements.in
+pytest>=8
+ruff>=0.6
+pip-tools>=7.4
+# workflow 检查（workflow-lint.yml 和 pre-commit 用同一份版本）。actionlint 不放这里：
+# actionlint-py 只有源码包、shellcheck-py 没有 Linux arm64 轮子，安装时会另外下载不受哈希校验的二进制，
+# CI 改用官方 Docker 镜像（按摘要固定，自带 shellcheck），本机用 Homebrew 安装
+zizmor>=1.33
+# 本机提交前检查（.pre-commit-config.yaml）
+prek>=0.6

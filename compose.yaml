@@ -1,0 +1,23 @@
+services:
+  bot:
+    # 默认拉取 GHCR 上发布的镜像：docker compose pull && docker compose up -d
+    # 固定版本：在 .env 里写 BAN_SYNC_BOT_IMAGE=ghcr.io/shadowsside/ban-sync-bot:vX.Y.Z
+    # 用源码构建：docker compose up -d --build
+    build: .
+    image: ${BAN_SYNC_BOT_IMAGE:-ghcr.io/shadowsside/ban-sync-bot:latest}
+    env_file: .env
+    restart: unless-stopped
+    # tini 作为 PID 1，把 docker stop 的 SIGTERM 转发给 Python，让 bot 正常退出
+    init: true
+    stop_grace_period: 20s
+    # bot 只需要出站网络，不监听端口；收紧容器权限。心跳文件写在 /tmp（tmpfs）
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

@@ -1,0 +1,63 @@
+# Dependabot 版本更新：pip 和 docker 每周一 09:00（Asia/Shanghai），github-actions 每月一次；
+# PR 一律开到 DEV（main 只通过 DEV → main 的 PR 更新）。只在默认分支 main 上的这份文件生效。PR 由 CI 验证，合并需人工批准。
+# cooldown：新版本发布 7 天后才提 PR，避开发布后很快被撤回的恶意版本。
+# 不开启 Dependabot 安全更新（它固定开到 main）：安全修复随这里的版本更新进来，因此也晚 7 天；紧急时手动升级。
+version: 2
+
+updates:
+  # requirements*.txt 由 pip-compile 从 requirements*.in 生成，Dependabot 会按文件头的命令重新生成（含哈希）
+  - package-ecosystem: pip
+    directory: "/"
+    target-branch: DEV
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    # 默认只更新 .in 里的直接依赖；锁定文件里的间接依赖（httpx、certifi 等）也要更新
+    allow:
+      - dependency-type: all
+    commit-message:
+      prefix: "build(deps)"
+      prefix-development: "build(deps-dev)"
+    groups:
+      # 小版本和补丁合成一个 PR；大版本单独开 PR，便于逐个评估
+      python-minor-patch:
+        update-types: [minor, patch]
+
+  # 基础镜像：只更新 3.14 的补丁版本和摘要。升级到 3.15 需同时用新版本重新生成锁定文件，手动进行
+  - package-ecosystem: docker
+    directory: "/"
+    target-branch: DEV
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "build(docker)"
+    ignore:
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    target-branch: DEV
+    schedule:
+      interval: monthly
+      time: "09:00"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci(deps)"
+    groups:
+      actions:
+        patterns: ["*"]

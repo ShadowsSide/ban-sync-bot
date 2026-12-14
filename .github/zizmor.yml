@@ -1,0 +1,8 @@
+# zizmor 配置（workflow-lint.yml 和 .pre-commit-config.yaml 都显式指定这个文件）
+# 确有理由不改的告警在对应规则的 ignore 里写上文件名和原因。
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        # 接受版本标签（@v7）：Action 一律用版本标签，不固定到 SHA，否则每个 Dependabot 更新都要人工核对提交
+        "*": ref-pin

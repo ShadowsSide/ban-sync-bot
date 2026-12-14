@@ -1,0 +1,75 @@
+name: 问题反馈 / Bug report
+description: 封禁没同步过去、同步错了、报错或起不来 / A ban isn't synced (or wrongly synced), errors, or the bot won't start
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **不要贴 `TELEGRAM_BOT_TOKEN` 或 `.env` 全文。**
+        **Don't paste `TELEGRAM_BOT_TOKEN` or your whole `.env`.**
+
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么 / What happened
+      description: 在频道里做了什么操作，群里的结果是什么 / What you did in the channel, and what happened in the group
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望的结果 / Expected result
+    validations:
+      required: true
+
+  - type: dropdown
+    id: link
+    attributes:
+      label: 频道和群怎么对应 / How the channel and group are paired
+      options:
+        - 频道设置里绑定的讨论群 / Linked discussion group
+        - CHANNEL_GROUP_MAP 静态映射 / Static CHANNEL_GROUP_MAP
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 版本 / Version
+      description: 启动日志里的版本号，或镜像标签（`.env` 里的 `BAN_SYNC_BOT_IMAGE`，没设置就是 `latest`）/ Version from the startup log, or the image tag
+      placeholder: "v0.1.0 / latest / dev / 6b3f7b0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: deploy
+    attributes:
+      label: 运行方式 / How you run it
+      options:
+        - Docker Compose + 官方镜像 / official image
+        - Docker Compose + 自己构建 / self-built image
+        - 直接运行 Python / plain Python
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / Logs
+      description: |
+        `docker compose logs --tail 200 bot` 里出问题前后的部分。
+        The lines around the problem from `docker compose logs --tail 200 bot`.
+      render: text
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 确认 / Checklist
+      options:
+        - label: 机器人是频道管理员，并且在群里有“封禁成员”和“删除消息”权限 / The bot is a channel admin and has the "Ban users" and "Delete messages" rights in the group
+          required: true
+        - label: 已搜索过现有的 issue，没有重复 / I searched existing issues and this isn't a duplicate
+          required: true
+        - label: 日志里已删掉 token / I removed the token from the logs
+          required: true

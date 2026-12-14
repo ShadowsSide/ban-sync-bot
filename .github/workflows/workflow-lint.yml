@@ -1,0 +1,60 @@
+name: Workflow lint
+
+# 只在 workflow 及相关配置改动时运行：zizmor（安全问题）+ actionlint（语法和 run: 脚本）
+on:
+  push:
+    branches: [DEV]
+    paths:
+      - ".github/**"
+      - ".pre-commit-config.yaml"
+      - "requirements-dev.in"
+      - "requirements-dev.txt"
+  pull_request:
+    branches: [main, DEV]
+    paths:
+      - ".github/**"
+      - ".pre-commit-config.yaml"
+      - "requirements-dev.in"
+      - "requirements-dev.txt"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 官方镜像，自带 shellcheck；按摘要固定，Dependabot 不会更新这里，升级时手动改标签和摘要
+  ACTIONLINT_IMAGE: rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+
+jobs:
+  lint:
+    name: zizmor + actionlint
+    # 与 ci.yml 一样跳过本仓库 DEV → main 的 PR：推送 DEV 时已对同一个提交跑过
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.head_ref != 'DEV' ||
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read  # checkout；zizmor 的在线检查用它读取公开 Action 仓库
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      # zizmor 的版本由 requirements-dev.txt 锁定，与本机 pre-commit 一致；装进工作目录里的 venv
+      - name: Install zizmor
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --require-hashes -r requirements-dev.txt
+      - name: zizmor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .venv/bin/zizmor --persona regular --config .github/zizmor.yml --format github .github/workflows/
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$ACTIONLINT_IMAGE" -color
