@@ -18,3 +18,5 @@
 ## 测试
 
 `.venv/bin/pytest -q && .venv/bin/ruff check .`。`tests/test_bot.py` 用真实的 telegram 对象构造 `chat_member` 更新，配一个记录请求的假 bot，不需要 token 和网络；容器级别的启动、健康检查、停止在 CI 的冒烟测试里（`ci/mock_bot_api.py`）。
+
+本机直接运行 bot 时，`load_dotenv()` 会从代码目录往上找到仓库根目录的真实 `.env`：已经设置的环境变量不会被覆盖，但没设置的（如 `LOG_LEVEL`）会从那里读。用模拟服务器试运行时把要用的变量都显式设置上（至少 `LOG_LEVEL=INFO`、`TELEGRAM_BOT_TOKEN`、`TELEGRAM_API_URL`）。
