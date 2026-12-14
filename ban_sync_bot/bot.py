@@ -12,7 +12,7 @@ import os
 from dotenv import load_dotenv
 from telegram import Bot, ChatMember, Update
 from telegram.constants import ChatType
-from telegram.error import TelegramError
+from telegram.error import BadRequest, NetworkError, TelegramError
 from telegram.ext import Application, ChatMemberHandler, ContextTypes
 
 from .config import ConfigError, parse_group_map
@@ -77,7 +77,17 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     log.info("Synced %s of user %s to group %s", action, user.id, group_id)
 
 
+def is_network_error(error: BaseException | None) -> bool:
+    """连不上 Telegram、超时：python-telegram-bot 会自动重试，不是代码的问题。
+    BadRequest 在库里也是 NetworkError 的子类，但它是 Telegram 拒绝了请求，要照常当错误报。"""
+    return isinstance(error, NetworkError) and not isinstance(error, BadRequest)
+
+
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if is_network_error(context.error):
+        # 只记一行：网络偶尔断开时每次重试都打印整段堆栈会刷屏
+        log.warning("Network error talking to Telegram, will retry: %s", context.error)
+        return
     log.error("Unhandled error", exc_info=context.error)
 
 
