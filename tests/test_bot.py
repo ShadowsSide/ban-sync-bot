@@ -1,11 +1,13 @@
 import asyncio
 import datetime
+import logging
+import warnings
 from types import SimpleNamespace
 
 import pytest
 from telegram import Chat, ChatMemberBanned, ChatMemberLeft, ChatMemberMember, ChatMemberUpdated, Update
 from telegram import User as TgUser
-from telegram.error import BadRequest, Forbidden, NetworkError, TimedOut
+from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TimedOut
 
 from ban_sync_bot import bot as botmod
 from ban_sync_bot.bot import GroupResolver, build_application, on_chat_member, on_error
@@ -15,24 +17,44 @@ NOW = datetime.datetime.now(datetime.UTC)
 
 
 class FakeBot:
-    """记录请求；get_chat 返回绑定了 LINKED 的频道（linked=None 时没有绑定）。fail：封禁 / 解封报错。"""
+    """记录请求；get_chat 返回绑定了 LINKED 的频道（linked=None 时没有绑定）。
+    fail：封禁 / 解封报没权限；errors：前几次请求（任何方法）依次抛出的错误。"""
 
-    def __init__(self, linked=LINKED, fail=False):
-        self.calls, self.linked, self.fail = [], linked, fail
+    def __init__(self, linked=LINKED, fail=False, errors=()):
+        self.calls, self.linked, self.fail, self.errors = [], linked, fail, list(errors)
+
+    def _maybe_fail(self):
+        if self.errors:
+            raise self.errors.pop(0)
 
     async def get_chat(self, chat_id):
         self.calls.append(("get_chat", chat_id))
+        self._maybe_fail()
         return SimpleNamespace(id=chat_id, type=Chat.CHANNEL, linked_chat_id=self.linked)  # 只用到 linked_chat_id
 
     async def ban_chat_member(self, chat_id, user_id, revoke_messages=None):
         self.calls.append(("ban", chat_id, user_id, revoke_messages))
+        self._maybe_fail()
         if self.fail:
             raise BadRequest("Not enough rights to restrict/unrestrict chat member")
 
     async def unban_chat_member(self, chat_id, user_id, only_if_banned=None):
         self.calls.append(("unban", chat_id, user_id, only_if_banned))
+        self._maybe_fail()
         if self.fail:
             raise BadRequest("Not enough rights to restrict/unrestrict chat member")
+
+
+@pytest.fixture(autouse=True)
+def no_real_sleep(monkeypatch):
+    """重试不真的等：记下每次要等的秒数。"""
+    waits = []
+
+    async def fake_sleep(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(botmod, "_sleep", fake_sleep)
+    return waits
 
 
 def member(status):
@@ -93,6 +115,59 @@ def test_no_linked_group_means_nothing_to_do():
 def test_failure_is_logged_not_raised(caplog):
     assert run(change("member", "kicked"), FakeBot(fail=True)) == [("ban", LINKED, USER, True)]
     assert "Failed to sync ban" in caplog.text
+
+
+def test_flood_control_waits_as_told_then_retries(no_real_sleep):
+    # 批量封禁时 Telegram 会限流：按它给的秒数等，再试一次
+    bot = FakeBot(errors=[RetryAfter(3)])
+    assert run(change("member", "kicked"), bot, {CHANNEL: MAPPED}) == [("ban", MAPPED, USER, True)] * 2
+    assert no_real_sleep == [3]
+
+
+@pytest.mark.parametrize("error", [TimedOut(), NetworkError("httpx.ConnectError: ")])
+def test_network_errors_are_retried_with_growing_delay(error, no_real_sleep, caplog):
+    caplog.set_level(logging.INFO)
+    bot = FakeBot(errors=[error, error, error])
+    assert run(change("kicked", "left"), bot, {CHANNEL: MAPPED}) == [("unban", MAPPED, USER, True)] * 4
+    assert no_real_sleep == [1, 2, 4]
+    assert "Synced unban" in caplog.text
+
+
+def test_retries_give_up_after_the_attempt_limit(no_real_sleep, caplog):
+    bot = FakeBot(errors=[TimedOut()] * botmod.RETRY_ATTEMPTS)
+    assert len(run(change("member", "kicked"), bot, {CHANNEL: MAPPED})) == botmod.RETRY_ATTEMPTS
+    assert len(no_real_sleep) == botmod.RETRY_ATTEMPTS - 1
+    assert "Failed to sync ban" in caplog.text
+
+
+def test_retries_give_up_when_the_wait_would_be_too_long(no_real_sleep, caplog):
+    # 限流要等的时间超过上限：不等，直接报失败，免得后面的更新一直排队
+    bot = FakeBot(errors=[RetryAfter(int(botmod.RETRY_MAX_WAIT) + 1)])
+    assert run(change("member", "kicked"), bot, {CHANNEL: MAPPED}) == [("ban", MAPPED, USER, True)]
+    assert no_real_sleep == []
+    assert "Failed to sync ban" in caplog.text
+
+
+def test_refused_requests_are_not_retried(no_real_sleep):
+    # 没权限之类的错误重试也没用
+    assert run(change("member", "kicked"), FakeBot(fail=True)) == [("ban", LINKED, USER, True)]
+    assert no_real_sleep == []
+
+
+def test_channel_lookup_is_retried(no_real_sleep):
+    bot = FakeBot(errors=[TimedOut()])
+    assert run(change("member", "kicked"), bot) == [("ban", LINKED, USER, True)]
+    assert bot.calls[:2] == [("get_chat", CHANNEL), ("get_chat", CHANNEL)]
+
+
+def test_retry_after_seconds_accepts_int_and_timedelta(monkeypatch):
+    # 构造 RetryAfter 时库自己就会发弃用警告（不归我们管），所以先构造好再检查
+    as_int = RetryAfter(7)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # 我们读 retry_after 时的弃用警告不能漏出来
+        assert botmod.retry_after_seconds(as_int) == 7
+        monkeypatch.setenv("PTB_TIMEDELTA", "true")
+        assert botmod.retry_after_seconds(as_int) == 7
 
 
 def test_linked_group_is_cached():

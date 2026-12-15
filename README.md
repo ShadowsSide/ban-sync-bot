@@ -104,6 +104,7 @@ cp .env.example .env   # 然后填入 TELEGRAM_BOT_TOKEN
 - 看日志：`docker compose logs bot`。有 `Failed to sync` 和 `Not enough rights`，说明 bot 在群里缺权限；有 `no linked discussion group`，说明频道没绑定讨论群，也不在 `CHANNEL_GROUP_MAP` 里。
 - 日志里连 `Channel …: ban user …` 都没有：bot 不是频道管理员，收不到成员变化。
 - 只有管理员在频道里封禁某人才会触发；用户自己退出频道不算封禁。
+- 遇到 Telegram 限流（一次封禁很多人时常见）、超时或断网，bot 会等一会儿再试，最多 5 次、总共最多等 60 秒；日志里是 `retrying in …` 的 WARNING。还是不成功才记 `Failed to sync`，这时要到群里手动补上。
 
 ## 开发
 

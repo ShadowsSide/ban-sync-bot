@@ -13,6 +13,7 @@
 
 - `run_polling(allowed_updates=[Update.CHAT_MEMBER])`：Telegram 只发订阅了的更新，去掉它 bot 就什么都收不到（`tests/test_bot.py` 有检查）。
 - 环境变量名 `TELEGRAM_BOT_TOKEN`、`CHANNEL_GROUP_MAP` 沿用最早的部署，服务器上已有的 `.env` 不用改。
+- 封禁 / 解封和查讨论群都经过 `call_with_retry`：限流按 Telegram 给的秒数等、网络错误间隔翻倍，最多 5 次、总等待 ≤ 60 秒；没权限等错误不重试。Telegram 不重发已经收到的更新，这里失败就漏了。
 - httpx 的日志级别设为 WARNING：它的 INFO 日志会打印带 token 的请求地址（CI 冒烟测试检查 token 不出现在日志里）。
 
 ## 测试

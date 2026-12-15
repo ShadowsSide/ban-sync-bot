@@ -6,20 +6,68 @@
 
 import asyncio
 import contextlib
+import datetime
 import logging
 import os
+import warnings
+from collections.abc import Awaitable, Callable
 
 from dotenv import load_dotenv
 from telegram import Bot, ChatMember, Update
 from telegram.constants import ChatType
-from telegram.error import BadRequest, NetworkError, TelegramError
+from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError
 from telegram.ext import Application, ChatMemberHandler, ContextTypes
+from telegram.warnings import PTBDeprecationWarning
 
 from .config import ConfigError, parse_group_map
 from .healthcheck import HEARTBEAT_INTERVAL, write_heartbeat
 from .version import version_string
 
 log = logging.getLogger(__name__)
+
+# 限流、超时、断网时重试：Telegram 不会重发已经收到的更新，这次不成功就永远漏掉了。
+# 封禁 / 解封重复执行没有副作用（超时的请求可能其实已经成功），所以重试是安全的。
+# 更新按顺序处理，重试期间后面的更新排队等着；总等待时间有上限，免得一直卡住。
+RETRY_ATTEMPTS = 5
+RETRY_MAX_WAIT = 60.0  # 秒，所有重试加起来最多等这么久
+RETRY_FIRST_DELAY = 1.0  # 秒，网络错误每次翻倍：1、2、4、8
+_sleep = asyncio.sleep  # 测试里替换掉，不真的等
+
+
+def is_network_error(error: BaseException | None) -> bool:
+    """连不上 Telegram、超时：等一会儿重试就好，不是代码的问题（轮询由库自动重试，同步请求由 call_with_retry 重试）。
+    BadRequest 在库里也是 NetworkError 的子类，但它是 Telegram 拒绝了请求，要照常当错误报。"""
+    return isinstance(error, NetworkError) and not isinstance(error, BadRequest)
+
+
+def retry_after_seconds(error: RetryAfter) -> float:
+    """限流要等的秒数。库正把 retry_after 从 int 换成 timedelta，读 int 会发弃用警告：两种都接受。"""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", PTBDeprecationWarning)
+        value = error.retry_after
+    return value.total_seconds() if isinstance(value, datetime.timedelta) else float(value)
+
+
+async def call_with_retry[T](what: str, call: Callable[[], Awaitable[T]]) -> T:
+    """执行 call()；遇到限流（按 Telegram 给的时间）或网络错误（间隔翻倍）就重试，
+    次数或总等待时间用完后把最后一次的错误抛出去。其他错误（没权限、找不到群等）不重试。"""
+    waited, delay = 0.0, RETRY_FIRST_DELAY
+    for attempt in range(1, RETRY_ATTEMPTS + 1):
+        try:
+            return await call()
+        except TelegramError as e:
+            if isinstance(e, RetryAfter):
+                wait = retry_after_seconds(e)
+            elif is_network_error(e):
+                wait, delay = delay, delay * 2
+            else:
+                raise
+            if attempt == RETRY_ATTEMPTS or waited + wait > RETRY_MAX_WAIT:
+                raise
+            log.warning("%s failed (%s), retrying in %.0fs (attempt %d of %d)", what, e, wait, attempt, RETRY_ATTEMPTS)
+            await _sleep(wait)
+            waited += wait
+    raise AssertionError("unreachable")
 
 
 class GroupResolver:
@@ -35,7 +83,7 @@ class GroupResolver:
         if channel_id in self.cache:
             return self.cache[channel_id]
         try:
-            chat = await bot.get_chat(channel_id)
+            chat = await call_with_retry(f"Looking up channel {channel_id}", lambda: bot.get_chat(channel_id))
         except TelegramError as e:
             log.error("Cannot look up channel %s: %s", channel_id, e)
             return None
@@ -64,23 +112,21 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not group_id:
         log.warning("Cannot sync %s of user %s: no group for channel %s", action, user.id, channel_id)
         return
+    if banned:
+        # 一并删掉他在群里的消息
+        def call():
+            return context.bot.ban_chat_member(group_id, user.id, revoke_messages=True)
+    else:
+        # 只解除封禁，不会把群里的普通成员踢出去
+        def call():
+            return context.bot.unban_chat_member(group_id, user.id, only_if_banned=True)
+
     try:
-        if banned:
-            # 一并删掉他在群里的消息
-            await context.bot.ban_chat_member(group_id, user.id, revoke_messages=True)
-        else:
-            # 只解除封禁，不会把群里的普通成员踢出去
-            await context.bot.unban_chat_member(group_id, user.id, only_if_banned=True)
+        await call_with_retry(f"Syncing {action} of user {user.id} to group {group_id}", call)
     except TelegramError as e:
         log.error("Failed to sync %s of user %s to group %s: %s", action, user.id, group_id, e)
         return
     log.info("Synced %s of user %s to group %s", action, user.id, group_id)
-
-
-def is_network_error(error: BaseException | None) -> bool:
-    """连不上 Telegram、超时：python-telegram-bot 会自动重试，不是代码的问题。
-    BadRequest 在库里也是 NetworkError 的子类，但它是 Telegram 拒绝了请求，要照常当错误报。"""
-    return isinstance(error, NetworkError) and not isinstance(error, BadRequest)
 
 
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
