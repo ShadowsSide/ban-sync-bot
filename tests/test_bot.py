@@ -7,10 +7,11 @@ from types import SimpleNamespace
 import pytest
 from telegram import Chat, ChatMemberBanned, ChatMemberLeft, ChatMemberMember, ChatMemberUpdated, Update
 from telegram import User as TgUser
-from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TimedOut
+from telegram.error import BadRequest, Forbidden, InvalidToken, NetworkError, RetryAfter, TimedOut
+from telegram.ext import Updater
 
 from ban_sync_bot import bot as botmod
-from ban_sync_bot.bot import GroupResolver, build_application, on_chat_member, on_error
+from ban_sync_bot.bot import GroupResolver, PollingWatch, build_application, on_chat_member, on_error
 
 CHANNEL, LINKED, MAPPED, USER = -1001, -1002, -1003, 42
 NOW = datetime.datetime.now(datetime.UTC)
@@ -52,6 +53,7 @@ def no_real_sleep(monkeypatch):
 
     async def fake_sleep(seconds):
         waits.append(seconds)
+        await asyncio.sleep(0)  # 照样让出控制权，其他任务才有机会运行
 
     monkeypatch.setattr(botmod, "_sleep", fake_sleep)
     return waits
@@ -240,3 +242,70 @@ def test_network_errors_are_one_warning_line(error, caplog):
 def test_other_errors_keep_the_traceback(error, caplog):
     # BadRequest 在库里也是 NetworkError 的子类，但它是请求被拒绝，要照常报错
     assert errors_logged(error, caplog) == [("ERROR", True)]
+
+
+class DeadTokenBot:
+    """Updater 轮询时用到的几个方法；getUpdates 像 token 被吊销那样返回 401。"""
+
+    async def initialize(self):
+        pass
+
+    async def shutdown(self):
+        pass
+
+    async def delete_webhook(self, **kwargs):
+        return True
+
+    async def get_updates(self, **kwargs):
+        raise InvalidToken("Unauthorized")
+
+
+def test_polling_watch_notices_when_the_real_updater_stops_polling():
+    # 用库里真的 Updater：轮询任务改名或行为变了，这里会失败，而不是悄悄失去保护
+    async def scenario():
+        updater, watch = Updater(DeadTokenBot(), asyncio.Queue()), PollingWatch()
+        await updater.initialize()
+        await updater.start_polling(poll_interval=0)
+        assert watch.failure() is None and watch.task is not None  # 找到了轮询任务
+        for _ in range(100):
+            await asyncio.sleep(0.01)
+            if error := watch.failure():
+                return error
+        return None
+
+    assert isinstance(asyncio.run(scenario()), InvalidToken)
+
+
+def test_heartbeat_stops_and_app_stops_when_polling_dies(tmp_path, monkeypatch):
+    monkeypatch.setenv("BAN_SYNC_BOT_HEARTBEAT_FILE", str(tmp_path / "hb"))
+    stopped = []
+    app = SimpleNamespace(stop_running=lambda: stopped.append(True))
+
+    async def scenario():
+        async def dead():
+            await asyncio.sleep(0.05)  # 真的轮询任务先运行一阵（心跳任务启动时它还在），然后因 401 结束
+            raise InvalidToken("Unauthorized")
+
+        task = asyncio.create_task(dead(), name=botmod.POLLING_TASK_NAME)
+        heartbeat = asyncio.create_task(botmod._heartbeat_forever(app))
+        await asyncio.wait_for(heartbeat, 1)  # 正常情况下它永远不会结束
+        with pytest.raises(InvalidToken):
+            await task
+
+    asyncio.run(scenario())
+    assert stopped == [True]
+
+
+def test_main_exits_with_a_message_when_the_token_is_rejected(monkeypatch):
+    def fake_build(token, group_map, api_url=None):
+        def run_polling(**kwargs):
+            raise InvalidToken("Unauthorized")
+
+        return SimpleNamespace(run_polling=run_polling)
+
+    monkeypatch.setattr(botmod, "build_application", fake_build)
+    monkeypatch.setattr(botmod, "load_dotenv", lambda: None)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:FAKE")
+    with pytest.raises(SystemExit, match="rejected TELEGRAM_BOT_TOKEN") as exc:
+        botmod.main()
+    assert "123456:FAKE" not in str(exc.value)

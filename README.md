@@ -57,6 +57,7 @@ docker compose logs -f bot
 - 不想用发布的镜像，也可以在仓库目录里用源码构建：`docker compose up -d --build`。
 - 容器以非 root 用户运行，根文件系统只读，去掉了所有 Linux capabilities；bot 只发出站请求，不需要映射端口，也不存数据。
 - 镜像带健康检查：bot 每 30 秒更新一次心跳文件，超过 120 秒没更新时 `docker compose ps` 显示 `unhealthy`。Docker 只标记状态，不会自动重启。
+- token 被吊销或在 @BotFather 重置后，Telegram 会拒绝轮询：bot 发现后退出（日志里是 `Telegram rejected TELEGRAM_BOT_TOKEN`），compose 会不断重启它，直到换上新 token。
 - 日志按 10 MB × 3 个文件轮转。
 
 ### 升级

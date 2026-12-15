@@ -15,7 +15,7 @@ from collections.abc import Awaitable, Callable
 from dotenv import load_dotenv
 from telegram import Bot, ChatMember, Update
 from telegram.constants import ChatType
-from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError
+from telegram.error import BadRequest, InvalidToken, NetworkError, RetryAfter, TelegramError
 from telegram.ext import Application, ChatMemberHandler, ContextTypes
 from telegram.warnings import PTBDeprecationWarning
 
@@ -137,21 +137,47 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     log.error("Unhandled error", exc_info=context.error)
 
 
-async def _heartbeat_forever() -> None:
-    """定期更新心跳文件，供 Docker 健康检查判断事件循环是否还在运转。"""
+# python-telegram-bot 给轮询任务起的名字（telegram/ext/_updater.py）；tests/test_bot.py 用真的 Updater 检查它没变
+POLLING_TASK_NAME = "Updater:start_polling:polling_task"
+
+
+class PollingWatch:
+    """盯住库的轮询任务。token 被吊销或重置时库会终止轮询，但进程和事件循环照常运行，
+    心跳也照常更新：看起来健康，其实再也收不到任何更新。轮询任务异常结束就要让进程退出。"""
+
+    def __init__(self) -> None:
+        self.task: asyncio.Task | None = None
+
+    def failure(self) -> BaseException | None:
+        """轮询任务因异常结束时返回那个异常；还在运行、还没启动或正常停止时返回 None。"""
+        if self.task is None:  # 心跳任务比轮询任务先启动：先找到它，记下来
+            self.task = next((t for t in asyncio.all_tasks() if t.get_name() == POLLING_TASK_NAME), None)
+            return None
+        if self.task.done() and not self.task.cancelled():
+            return self.task.exception()
+        return None
+
+
+async def _heartbeat_forever(app: Application) -> None:
+    """定期更新心跳文件，供 Docker 健康检查判断事件循环是否还在运转；同时检查轮询有没有停掉。"""
+    watch = PollingWatch()
     while True:
+        if error := watch.failure():
+            log.error("Polling for updates stopped (%s): shutting down so the bot gets restarted", error)
+            app.stop_running()
+            return  # 不再更新心跳
         try:
             write_heartbeat()
         except OSError as e:
             log.warning("Cannot write heartbeat: %s", e)
-        await asyncio.sleep(HEARTBEAT_INTERVAL)
+        await _sleep(HEARTBEAT_INTERVAL)
 
 
 def build_application(token: str, group_map: dict[int, int], api_url: str | None = None) -> Application:
     """api_url：可选的 Bot API 地址（如自建的 Bot API 服务器、CI 里的模拟服务器），形如 http://host:8081/bot。"""
 
     async def post_init(app: Application) -> None:
-        app.bot_data["heartbeat_task"] = asyncio.create_task(_heartbeat_forever())
+        app.bot_data["heartbeat_task"] = asyncio.create_task(_heartbeat_forever(app))
         # CI 冒烟测试按这一行判断已启动
         log.info("ban-sync-bot %s started as @%s", version_string(), app.bot.username)
 
@@ -193,7 +219,12 @@ def main() -> None:
     api_url = os.environ.get("TELEGRAM_API_URL", "").strip() or None
     log.info("ban-sync-bot %s starting", version_string())
     # 只订阅成员变化：没订阅的 Telegram 不会发 chat_member 更新
-    build_application(token, group_map, api_url).run_polling(allowed_updates=[Update.CHAT_MEMBER])
+    try:
+        build_application(token, group_map, api_url).run_polling(allowed_updates=[Update.CHAT_MEMBER])
+    except InvalidToken as e:
+        # 启动时 token 不对，或运行中被吊销 / 重置（PollingWatch 发现后停止）：
+        # 以非 0 退出，compose 会重启，日志里能反复看到
+        raise SystemExit(f"Telegram rejected TELEGRAM_BOT_TOKEN ({e}): was the token revoked or regenerated?") from None
 
 
 if __name__ == "__main__":
