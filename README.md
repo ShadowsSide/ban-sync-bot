@@ -57,6 +57,7 @@ docker compose logs -f bot
 - 不想用发布的镜像，也可以在仓库目录里用源码构建：`docker compose up -d --build`。
 - 容器以非 root 用户运行，根文件系统只读，去掉了所有 Linux capabilities；bot 只发出站请求，不需要映射端口，也不存数据。
 - 镜像带健康检查：bot 每 30 秒更新一次心跳文件，超过 120 秒没更新时 `docker compose ps` 显示 `unhealthy`。Docker 只标记状态，不会自动重启。
+- token 被吊销或在 @BotFather 重置后，Telegram 会拒绝轮询：bot 发现后退出（日志里是 `Telegram rejected TELEGRAM_BOT_TOKEN`），compose 会不断重启它，直到换上新 token。
 - 日志按 10 MB × 3 个文件轮转。
 
 ### 升级
@@ -92,7 +93,7 @@ cp .env.example .env   # 然后填入 TELEGRAM_BOT_TOKEN
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `TELEGRAM_BOT_TOKEN` | — | 必填 |
-| `CHANNEL_GROUP_MAP` | `{}` | 频道 ID → 群 ID 的 JSON，如 `{"-1001111111111": -1002222222222}`；写在这里的频道优先用它，其余用频道绑定的讨论群。格式写错时启动报错 |
+| `CHANNEL_GROUP_MAP` | `{}` | 频道 ID → 群 ID 的 JSON，如 `{"-1001111111111": -1002222222222}`；写在这里的频道优先用它，其余用频道绑定的讨论群。ID 必须是负整数，格式写错时启动报错 |
 | `LOG_LEVEL` | `INFO` | 日志级别 |
 | `TELEGRAM_API_URL` | `https://api.telegram.org/bot` | 自建 Bot API 服务器的地址 |
 | `BAN_SYNC_BOT_IMAGE` | `ghcr.io/shadowsside/ban-sync-bot:latest` | Docker Compose 使用的镜像（只在 compose 里用） |
@@ -104,6 +105,7 @@ cp .env.example .env   # 然后填入 TELEGRAM_BOT_TOKEN
 - 看日志：`docker compose logs bot`。有 `Failed to sync` 和 `Not enough rights`，说明 bot 在群里缺权限；有 `no linked discussion group`，说明频道没绑定讨论群，也不在 `CHANNEL_GROUP_MAP` 里。
 - 日志里连 `Channel …: ban user …` 都没有：bot 不是频道管理员，收不到成员变化。
 - 只有管理员在频道里封禁某人才会触发；用户自己退出频道不算封禁。
+- 遇到 Telegram 限流（一次封禁很多人时常见）、超时或断网，bot 会等一会儿再试，最多 5 次、总共最多等 60 秒；日志里是 `retrying in …` 的 WARNING。还是不成功才记 `Failed to sync`，这时要到群里手动补上。
 
 ## 开发
 
@@ -149,7 +151,7 @@ CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在 GitHub 托管的
 - **测试**：锁文件是否最新、ruff、pytest。
 - **workflow 检查**（[.github/workflows/workflow-lint.yml](.github/workflows/workflow-lint.yml)）：只在改了 `.github/`、`.pre-commit-config.yaml` 或开发依赖时运行。[zizmor](https://docs.zizmor.sh/) 查安全问题（配置 [.github/zizmor.yml](.github/zizmor.yml)，接受 `@v7` 这样的版本标签），actionlint 查语法和 `run:` 脚本。
 - **权限**：workflow 顶层 `permissions: {}`，每个任务写明自己需要的权限；所有 checkout 都不保留 git 凭据（`persist-credentials: false`），没有任务需要用 git 推送。
-- **冒烟测试**：两种架构分别在原生机器上构建镜像，用 [ci/mock_bot_api.py](ci/mock_bot_api.py) 模拟 Telegram，把 bot 真正启动起来，检查启动日志里的版本号、架构和 Python 版本、非 root、健康检查、`docker compose stop` 正常退出、token 不出现在日志里。
+- **冒烟测试**：两种架构分别在原生机器上构建镜像，用 [ci/mock_bot_api.py](ci/mock_bot_api.py) 模拟 Telegram，把 bot 真正启动起来，检查模拟的频道封禁同步到了群里（`banChatMember`、删除消息）、启动日志里的版本号、架构和 Python 版本、非 root、健康检查、`docker compose stop` 正常退出、token 不出现在日志里（以 `LOG_LEVEL=DEBUG` 运行）。
 - **发布**：测试和冒烟测试都通过后才发布到 GHCR。推送 `DEV` → `:dev`；推送 `vX.Y.Z` 标签 → `:vX.Y.Z`，正式版（不带 `-`）同时更新 `:latest`，预发布（如 `v0.2.0-rc1`）不动 `latest`。
 - **Docker Hub（可选）**：在仓库 Settings → Secrets and variables → Actions 里添加变量 `DOCKERHUB_USERNAME` 和密钥 `DOCKERHUB_TOKEN` 后，同样的标签也会推送到 `docker.io/<用户名>/ban-sync-bot`。没设置时不推送。
 - **旧镜像不清理**：公开镜像在 GHCR 上的存储和流量免费，旧版本留着不删。不要在网页上手动删没有标签的版本：多架构镜像的各架构子版本也没有标签，会被误删。

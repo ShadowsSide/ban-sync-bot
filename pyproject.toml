@@ -1,6 +1,7 @@
 [project]
 name = "ban-sync-bot"
-version = "0.1.0"
+# 占位：版本号以 git 标签为准（见 README「发版」），镜像里的版本来自 CI 构建参数
+version = "0"
 description = "Telegram bot that mirrors channel bans and unbans into the channel's discussion group"
 requires-python = ">=3.14"
 
