@@ -107,7 +107,8 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     channel_id = change.chat.id
     user = change.new_chat_member.user
     action = "ban" if banned else "unban"
-    log.info("Channel %s: %s user %s (%s)", channel_id, action, user.id, user.full_name)
+    # %r：名字由用户自己取，可能带换行，原样写进日志能伪造出一行假记录
+    log.info("Channel %s: %s user %s (%r)", channel_id, action, user.id, user.full_name)
     group_id = await context.application.bot_data["groups"].target(channel_id, context.bot)
     if not group_id:
         log.warning("Cannot sync %s of user %s: no group for channel %s", action, user.id, channel_id)
@@ -198,16 +199,36 @@ def build_application(token: str, group_map: dict[int, int], api_url: str | None
     return app
 
 
-def main() -> None:
-    load_dotenv()
-    logging.basicConfig(
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
-    )
-    # httpx 的 INFO 日志会打印带 bot token 的请求地址
+class RedactingFormatter(logging.Formatter):
+    """把 token 从日志里换成 ***，包括堆栈。python-telegram-bot 的 DEBUG 日志会打印带 token 的 Bot API 地址，
+    以后的库版本或别的地方也可能带出来：在最后输出的文本上统一替换，不靠逐个调日志级别。"""
+
+    def __init__(self, fmt: str, secrets: list[str]):
+        super().__init__(fmt)
+        # 先换长的：token 是 "<bot id>:<密钥>"，单独出现的密钥部分也要换掉
+        self.secrets = sorted((s for s in secrets if s), key=len, reverse=True)
+
+    def format(self, record: logging.LogRecord) -> str:
+        text = super().format(record)
+        for secret in self.secrets:
+            text = text.replace(secret, "***")
+        return text
+
+
+def configure_logging(level: str, token: str) -> None:
+    secrets = [token, token.partition(":")[2]] if token else []
+    handler = logging.StreamHandler()
+    handler.setFormatter(RedactingFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s", secrets))
+    logging.basicConfig(level=level.upper(), handlers=[handler])  # 根 logger 已经有输出（如 pytest）时不动它
+    # httpx 的 INFO 日志每个请求一行，地址里带 token（会被遮掉，但没必要刷屏）
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
+
+def main() -> None:
+    load_dotenv()
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    configure_logging(os.environ.get("LOG_LEVEL", "INFO"), token)
+
     if not token or token == "your_bot_token_here":
         raise SystemExit("请在环境变量或 .env 中设置 TELEGRAM_BOT_TOKEN")
     try:

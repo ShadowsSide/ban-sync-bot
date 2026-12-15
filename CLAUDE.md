@@ -15,7 +15,7 @@
 - 环境变量名 `TELEGRAM_BOT_TOKEN`、`CHANNEL_GROUP_MAP` 沿用最早的部署，服务器上已有的 `.env` 不用改。
 - 封禁 / 解封和查讨论群都经过 `call_with_retry`：限流按 Telegram 给的秒数等、网络错误间隔翻倍，最多 5 次、总等待 ≤ 60 秒；没权限等错误不重试。Telegram 不重发已经收到的更新，这里失败就漏了。
 - `PollingWatch`（在心跳任务里）：库遇到 InvalidToken 会终止轮询任务但进程照常运行、心跳照常更新。按任务名 `POLLING_TASK_NAME` 找到轮询任务，它异常结束就 `stop_running()`，`main` 把 InvalidToken 变成非 0 退出。升级 python-telegram-bot 时任务名变了会被 `test_polling_watch_notices_when_the_real_updater_stops_polling` 发现。
-- httpx 的日志级别设为 WARNING：它的 INFO 日志会打印带 token 的请求地址（CI 冒烟测试检查 token 不出现在日志里）。
+- 日志输出经过 `RedactingFormatter`，token（和它冒号后的密钥部分）一律换成 `***`，包括堆栈：python-telegram-bot 的 DEBUG 日志会打印带 token 的 Bot API 地址。CI 冒烟测试用 `LOG_LEVEL=DEBUG` 跑，再检查 token 不出现在日志里。httpx 的日志级别仍设为 WARNING（每个请求一行，没必要）。用户名用 `%r` 记录，防止换行伪造日志行。
 
 ## 测试
 

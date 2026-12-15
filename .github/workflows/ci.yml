@@ -156,11 +156,13 @@ jobs:
           echo "image architecture: ${arch}"
           [ "$arch" = "$ARCH" ]
 
+      # DEBUG：日志最详细（库会打印带 token 的 Bot API 地址），下面检查 token 不出现在日志里才有意义
       - name: Prepare .env
         run: |
           {
             echo "TELEGRAM_BOT_TOKEN=0:ci-dummy-token"
             echo "TELEGRAM_API_URL=http://telegram:8081/bot"
+            echo "LOG_LEVEL=DEBUG"
           } > .env
           docker compose config --quiet
 

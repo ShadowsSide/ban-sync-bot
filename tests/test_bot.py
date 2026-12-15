@@ -59,8 +59,8 @@ def no_real_sleep(monkeypatch):
     return waits
 
 
-def member(status):
-    user = TgUser(id=USER, first_name="Spammer", is_bot=False)
+def member(status, name="Spammer"):
+    user = TgUser(id=USER, first_name=name, is_bot=False)
     if status == "kicked":
         return ChatMemberBanned(user=user, until_date=NOW)
     if status == "left":
@@ -68,11 +68,11 @@ def member(status):
     return ChatMemberMember(user=user)
 
 
-def change(old, new, chat_id=CHANNEL, chat_type=Chat.CHANNEL):
+def change(old, new, chat_id=CHANNEL, chat_type=Chat.CHANNEL, name="Spammer"):
     admin = TgUser(id=7, first_name="Admin", is_bot=False)
     return Update(update_id=1, chat_member=ChatMemberUpdated(
         chat=Chat(id=chat_id, type=chat_type), from_user=admin, date=NOW,
-        old_chat_member=member(old), new_chat_member=member(new)))
+        old_chat_member=member(old, name), new_chat_member=member(new, name)))
 
 
 def run(update, bot, group_map=None):
@@ -309,3 +309,37 @@ def test_main_exits_with_a_message_when_the_token_is_rejected(monkeypatch):
     with pytest.raises(SystemExit, match="rejected TELEGRAM_BOT_TOKEN") as exc:
         botmod.main()
     assert "123456:FAKE" not in str(exc.value)
+
+
+def test_token_is_redacted_from_log_output_including_tracebacks():
+    token = "123456:AAHsecretPART"
+    formatter = botmod.RedactingFormatter("%(levelname)s %(message)s", [token, "AAHsecretPART"])
+    record = logging.LogRecord("telegram.ext.ExtBot", logging.DEBUG, __file__, 1,
+                               "Set Bot API URL: %s", (f"https://api.telegram.org/bot{token}",), None)
+    assert formatter.format(record) == "DEBUG Set Bot API URL: https://api.telegram.org/bot***"
+    try:
+        raise ValueError("secret only: AAHsecretPART")
+    except ValueError:
+        import sys
+
+        record = logging.LogRecord("x", logging.ERROR, __file__, 1, "boom", None, sys.exc_info())
+    text = formatter.format(record)
+    assert "secret only: ***" in text and "AAHsecretPART" not in text
+
+
+def test_main_configures_redacting_logging(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(botmod, "configure_logging", lambda level, token: seen.update(level=level, token=token))
+    monkeypatch.setattr(botmod, "build_application", lambda *a: SimpleNamespace(run_polling=lambda **kw: None))
+    monkeypatch.setattr(botmod, "load_dotenv", lambda: None)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", " 123456:FAKE ")
+    monkeypatch.setenv("LOG_LEVEL", "debug")
+    botmod.main()
+    assert seen == {"level": "debug", "token": "123456:FAKE"}
+
+
+def test_user_names_cannot_forge_log_lines(caplog):
+    # 名字里的换行原样写进日志，就能伪造出一行假记录
+    caplog.set_level(logging.INFO)
+    run(change("member", "kicked", name="Evil\n2026-01-01 INFO ban_sync_bot.bot: Synced fake"), FakeBot())
+    assert caplog.records and not any("\n" in r.getMessage() for r in caplog.records)
