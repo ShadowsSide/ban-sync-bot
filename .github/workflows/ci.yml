@@ -163,6 +163,8 @@ jobs:
             echo "TELEGRAM_BOT_TOKEN=0:ci-dummy-token"
             echo "TELEGRAM_API_URL=http://telegram:8081/bot"
             echo "LOG_LEVEL=DEBUG"
+            # 模拟服务器发来的封禁发生在这个频道（ci/mock_bot_api.py），同步到这个群
+            echo "CHANNEL_GROUP_MAP='{\"-1001000000001\": -1001000000002}'"
           } > .env
           docker compose config --quiet
 
@@ -181,6 +183,16 @@ jobs:
         env:
           WANT: "ban-sync-bot ${{ steps.version.outputs.version }} (${{ steps.version.outputs.commit }}) started"
         run: docker compose logs bot | grep -F "$WANT"
+
+      # 模拟服务器第一次 getUpdates 就发来一条频道封禁：要在群里封禁同一个用户并删除消息
+      - name: A channel ban is synced to the group
+        run: |
+          for i in $(seq 1 30); do
+            if docker compose logs bot | grep -q "Synced ban of user 4242 to group -1001000000002"; then break; fi
+            sleep 1
+          done
+          docker compose logs bot | grep "Synced ban of user 4242 to group -1001000000002"
+          docker compose logs telegram | grep -F "banChatMember chat_id=-1001000000002 revoke_messages=true user_id=4242"
 
       - name: Container is native and non-root
         run: |
