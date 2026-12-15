@@ -187,7 +187,7 @@ jobs:
       # 模拟服务器第一次 getUpdates 就发来一条频道封禁：要在群里封禁同一个用户并删除消息
       - name: A channel ban is synced to the group
         run: |
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             if docker compose logs bot | grep -q "Synced ban of user 4242 to group -1001000000002"; then break; fi
             sleep 1
           done
