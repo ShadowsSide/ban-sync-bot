@@ -10,6 +10,17 @@ repos:
       - id: check-yaml
       - id: check-toml
       - id: check-merge-conflict
+      # 防止密钥进仓库：私钥、Telegram bot token、.env（.env*.example 除外）
+      - id: detect-private-key
+      - id: deny-pattern
+        name: 禁止提交 Telegram bot token
+        args: ['\b[0-9]{6,12}:[A-Za-z0-9_-]{35}\b']
+      - id: deny-filename-pattern
+        name: 禁止提交 .env
+        args: ['(^|/)\.env(\..+)?$']
+        exclude: '\.example$'
+      # main 只通过 DEV → main 的 PR 更新，本地不直接在 main 上提交
+      - id: no-commit-to-branch
 
   - repo: local
     hooks:
