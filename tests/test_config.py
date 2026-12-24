@@ -1,6 +1,6 @@
 import pytest
 
-from ban_sync_bot.config import ConfigError, parse_group_map
+from ban_sync_bot.config import ConfigError, parse_channel_ids, parse_chat_id, parse_group_map, parse_log_level
 
 
 @pytest.mark.parametrize("text", [None, "", "  ", "{}"])
@@ -22,3 +22,26 @@ def test_malformed_map_is_a_config_error(text):
     # 写错时启动报错，不再当成空映射悄悄运行
     with pytest.raises(ConfigError, match="CHANNEL_GROUP_MAP"):
         parse_group_map(text)
+
+
+def test_channel_ids():
+    assert parse_channel_ids(None) == parse_channel_ids(" , ") == frozenset()
+    assert parse_channel_ids("-1001, -1002,") == {-1001, -1002}
+    with pytest.raises(ConfigError, match="ALLOWED_CHANNEL_IDS"):
+        parse_channel_ids("-1001,@channel")
+
+
+def test_chat_id():
+    assert parse_chat_id("NOTIFY_CHAT_ID", " ") is None
+    assert parse_chat_id("NOTIFY_CHAT_ID", "42") == 42
+    assert parse_chat_id("NOTIFY_CHAT_ID", "-1001") == -1001
+    for bad in ("0", "@me"):
+        with pytest.raises(ConfigError, match="NOTIFY_CHAT_ID"):
+            parse_chat_id("NOTIFY_CHAT_ID", bad)
+
+
+def test_log_level():
+    assert parse_log_level(None) == parse_log_level(" ") == "INFO"
+    assert parse_log_level("debug") == "DEBUG"
+    with pytest.raises(ConfigError, match="LOG_LEVEL"):
+        parse_log_level("trace")
