@@ -8,6 +8,7 @@
 - `ban_sync_bot/config.py`：解析 `CHANNEL_GROUP_MAP`，写错时启动报错（`SystemExit`）。
 - `ban_sync_bot/healthcheck.py`、`version.py`：和 anti-tracking-bot 同一套写法，环境变量前缀 `BAN_SYNC_BOT_`。
 - 不存数据，没有挂载卷；容器根文件系统只读。
+- `serverless/`：Telegram Serverless 版（JavaScript，试验），功能相同、代码独立，说明见 `serverless/README.md`；测试在该目录里跑 `npm test`，CI 暂时不跑。改同步逻辑时两边都要改。
 
 ## 要点
 

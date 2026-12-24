@@ -1,0 +1,17 @@
+{
+  "name": "ban-sync-bot-serverless",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.15"
+  },
+  "devDependencies": {
+    "@tgcloud/cli": "^0.3.0"
+  },
+  "scripts": {
+    "deploy": "tgcloud push",
+    "status": "tgcloud status",
+    "failures": "tgcloud run tasks/showFailures",
+    "test": "node --import ./test/register.js --test \"test/*.test.js\""
+  }
+}

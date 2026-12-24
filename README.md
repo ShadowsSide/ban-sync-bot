@@ -6,6 +6,8 @@ Telegram 频道的评论区是一个单独的讨论群：在频道里封禁的�
 - **同步解封**：在频道里解除封禁时，在群里也解除（只解除封禁，不会把群里的普通成员踢出去）。
 - **自动找到讨论群**：默认用频道设置里绑定的讨论群；也可以用 `CHANNEL_GROUP_MAP` 指定，一个 bot 可以同时服务多个频道。
 
+不想自己维护服务器的话，另有一个试验中的 [Telegram Serverless 版](serverless/README.md)。
+
 ## 权限设置
 
 1. 在 @BotFather 用 `/newbot` 创建 bot，拿到 token。
