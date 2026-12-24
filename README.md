@@ -94,7 +94,9 @@ cp .env.example .env   # 然后填入 TELEGRAM_BOT_TOKEN
 | --- | --- | --- |
 | `TELEGRAM_BOT_TOKEN` | — | 必填 |
 | `CHANNEL_GROUP_MAP` | `{}` | 频道 ID → 群 ID 的 JSON，如 `{"-1001111111111": -1002222222222}`；写在这里的频道优先用它，其余用频道绑定的讨论群。ID 必须是负整数，格式写错时启动报错 |
-| `LOG_LEVEL` | `INFO` | 日志级别 |
+| `ALLOWED_CHANNEL_IDS` | 空 | 只处理这些频道，多个 ID 用逗号隔开，如 `-1001111111111,-1002222222222`；`CHANNEL_GROUP_MAP` 里的频道自动算在内。留空不限制：任何人把 bot 加进自己的频道都能用，他的频道被限流时会拖慢你的，建议设置 |
+| `NOTIFY_CHAT_ID` | 空 | 同步失败时发消息通知的聊天。填自己的用户 ID（先给 bot 发一次 `/start`）或群 ID；留空只记日志 |
+| `LOG_LEVEL` | `INFO` | 日志级别（`DEBUG`、`INFO`、`WARNING`、`ERROR`），写错时启动报错 |
 | `TELEGRAM_API_URL` | `https://api.telegram.org/bot` | 自建 Bot API 服务器的地址 |
 | `BAN_SYNC_BOT_IMAGE` | `ghcr.io/shadowsside/ban-sync-bot:latest` | Docker Compose 使用的镜像（只在 compose 里用） |
 
@@ -104,8 +106,11 @@ cp .env.example .env   # 然后填入 TELEGRAM_BOT_TOKEN
 
 - 看日志：`docker compose logs bot`。有 `Failed to sync` 和 `Not enough rights`，说明 bot 在群里缺权限；有 `no linked discussion group`，说明频道没绑定讨论群，也不在 `CHANNEL_GROUP_MAP` 里。
 - 日志里连 `Channel …: ban user …` 都没有：bot 不是频道管理员，收不到成员变化。
-- 只有管理员在频道里封禁某人才会触发；用户自己退出频道不算封禁。
-- 遇到 Telegram 限流（一次封禁很多人时常见）、超时或断网，bot 会等一会儿再试，最多 5 次、总共最多等 60 秒；日志里是 `retrying in …` 的 WARNING。还是不成功才记 `Failed to sync`，这时要到群里手动补上。
+- 管理员在频道里封禁或移除订阅者都会触发：Telegram 对这两种操作给出的是同一个状态，bot 区分不了，所以只想移除、不想在群里封禁的人，请不要用这种方式移除。用户自己退出频道不会触发。
+- 遇到 Telegram 限流（一次封禁很多人时常见）、超时或断网，bot 会等一会儿再试，最多 5 次、总共最多等 60 秒；日志里是 `retrying in …` 的 WARNING。还是不成功才记 `Failed to sync`，这时要到群里手动补上；设置了 `NOTIFY_CHAT_ID` 会发消息提醒你。
+- 停止、升级或崩溃时没处理完的封禁不会丢：bot 处理完才向 Telegram 确认，重启后会重新收到（Telegram 最多保留 24 小时）。
+- 启动时连不上 Telegram，bot 不会退出，会一直重试，日志里是 `Cannot reach Telegram to start`；连上之前健康检查显示 `unhealthy`。
+- 频道里限时封禁的，群里也按同样的期限封禁（剩余不到 1 分钟的按 1 分钟）；收到时已经到期的不再同步。
 
 ## 开发
 
