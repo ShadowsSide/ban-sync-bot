@@ -1,6 +1,6 @@
 # CI 冒烟测试用的 compose 覆盖文件（CI 里通过 COMPOSE_FILE=compose.yaml:ci/compose.ci.yaml 叠加）：
 #   - telegram：用同一个镜像运行模拟 Bot API（ci/mock_bot_api.py），bot 连它而不是 api.telegram.org，假 token 也能启动
-#   - bot：等模拟服务器能响应了再启动（否则 getMe 连不上，bot 直接退出）；不自动重启，免得启动失败被重启掩盖
+#   - bot：等模拟服务器能响应了再启动（否则 getMe 连不上，bot 要多重试几次）；不自动重启，免得启动失败被重启掩盖
 # runner 的 Docker 若配置了代理（~/.docker/config.json 的 proxies 会注入 HTTP_PROXY），NO_PROXY 保证容器间直连。
 # 路径相对项目目录（仓库根目录）。.env 里由 CI 写入 TELEGRAM_API_URL=http://telegram:8081/bot
 services:

@@ -11,10 +11,20 @@ from telegram.error import BadRequest, Forbidden, InvalidToken, NetworkError, Re
 from telegram.ext import Updater
 
 from ban_sync_bot import bot as botmod
-from ban_sync_bot.bot import GroupResolver, PollingWatch, build_application, on_chat_member, on_error
+from ban_sync_bot.bot import (
+    AckAfterProcessingQueue,
+    GroupResolver,
+    PollingWatch,
+    StoppingError,
+    build_application,
+    call_with_retry,
+    on_chat_member,
+    on_error,
+)
 
 CHANNEL, LINKED, MAPPED, USER = -1001, -1002, -1003, 42
 NOW = datetime.datetime.now(datetime.UTC)
+FOREVER = datetime.datetime.fromtimestamp(0, datetime.UTC)  # Telegram 用 until_date=0 表示永久封禁
 
 
 class FakeBot:
@@ -23,6 +33,7 @@ class FakeBot:
 
     def __init__(self, linked=LINKED, fail=False, errors=()):
         self.calls, self.linked, self.fail, self.errors = [], linked, fail, list(errors)
+        self.until, self.messages = [], []
 
     def _maybe_fail(self):
         if self.errors:
@@ -33,7 +44,11 @@ class FakeBot:
         self._maybe_fail()
         return SimpleNamespace(id=chat_id, type=Chat.CHANNEL, linked_chat_id=self.linked)  # 只用到 linked_chat_id
 
-    async def ban_chat_member(self, chat_id, user_id, revoke_messages=None):
+    async def send_message(self, chat_id, text):
+        self.messages.append((chat_id, text))
+
+    async def ban_chat_member(self, chat_id, user_id, until_date=None, revoke_messages=None):
+        self.until.append(until_date)
         self.calls.append(("ban", chat_id, user_id, revoke_messages))
         self._maybe_fail()
         if self.fail:
@@ -59,25 +74,25 @@ def no_real_sleep(monkeypatch):
     return waits
 
 
-def member(status, name="Spammer"):
+def member(status, name="Spammer", until=FOREVER):
     user = TgUser(id=USER, first_name=name, is_bot=False)
     if status == "kicked":
-        return ChatMemberBanned(user=user, until_date=NOW)
+        return ChatMemberBanned(user=user, until_date=until)
     if status == "left":
         return ChatMemberLeft(user=user)
     return ChatMemberMember(user=user)
 
 
-def change(old, new, chat_id=CHANNEL, chat_type=Chat.CHANNEL, name="Spammer"):
+def change(old, new, chat_id=CHANNEL, chat_type=Chat.CHANNEL, name="Spammer", until=FOREVER, old_until=FOREVER):
     admin = TgUser(id=7, first_name="Admin", is_bot=False)
     return Update(update_id=1, chat_member=ChatMemberUpdated(
         chat=Chat(id=chat_id, type=chat_type), from_user=admin, date=NOW,
-        old_chat_member=member(old, name), new_chat_member=member(new, name)))
+        old_chat_member=member(old, name, old_until), new_chat_member=member(new, name, until)))
 
 
-def run(update, bot, group_map=None):
+def run(update, bot, group_map=None, **bot_data):
     resolver = GroupResolver(group_map or {})
-    context = SimpleNamespace(bot=bot, application=SimpleNamespace(bot_data={"groups": resolver}))
+    context = SimpleNamespace(bot=bot, application=SimpleNamespace(bot_data={"groups": resolver, **bot_data}))
     asyncio.run(on_chat_member(update, context))
     return [c for c in bot.calls if c[0] != "get_chat"]
 
@@ -203,19 +218,23 @@ def test_main_subscribes_to_chat_member_updates(monkeypatch):
     # Telegram 只发订阅了的更新：不订阅 chat_member 就什么都收不到
     seen = {}
 
-    def fake_build(token, group_map, api_url=None):
-        seen.update(token=token, group_map=group_map)
+    def fake_build(token, group_map, api_url, allowed, notify_chat_id):
+        seen.update(token=token, group_map=group_map, allowed=allowed, notify=notify_chat_id)
         return SimpleNamespace(run_polling=lambda **kw: seen.update(kw))
 
     monkeypatch.setattr(botmod, "build_application", fake_build)
     monkeypatch.setattr(botmod, "load_dotenv", lambda: None)
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:FAKE")
     monkeypatch.setenv("CHANNEL_GROUP_MAP", '{"-1001": -1003}')
+    monkeypatch.setenv("ALLOWED_CHANNEL_IDS", "-1009")
+    monkeypatch.setenv("NOTIFY_CHAT_ID", "77")
     botmod.main()
-    assert seen == {"token": "123456:FAKE", "group_map": {-1001: -1003}, "allowed_updates": ["chat_member"]}
+    assert seen == {"token": "123456:FAKE", "group_map": {-1001: -1003}, "allowed": {-1001, -1009}, "notify": 77,
+                    "allowed_updates": ["chat_member"], "bootstrap_retries": -1}
 
 
-@pytest.mark.parametrize("env", [{"TELEGRAM_BOT_TOKEN": ""}, {"TELEGRAM_BOT_TOKEN": "your_bot_token_here"},
+@pytest.mark.parametrize("env", [{"LOG_LEVEL": "trace"}, {"TELEGRAM_BOT_TOKEN": ""},
+                                 {"TELEGRAM_BOT_TOKEN": "your_bot_token_here"},
                                  {"TELEGRAM_BOT_TOKEN": "123456:FAKE", "CHANNEL_GROUP_MAP": "{bad}"}])
 def test_main_refuses_bad_config(monkeypatch, env):
     monkeypatch.setattr(botmod, "load_dotenv", lambda: None)
@@ -263,7 +282,7 @@ class DeadTokenBot:
 def test_polling_watch_notices_when_the_real_updater_stops_polling():
     # 用库里真的 Updater：轮询任务改名或行为变了，这里会失败，而不是悄悄失去保护
     async def scenario():
-        updater, watch = Updater(DeadTokenBot(), asyncio.Queue()), PollingWatch()
+        updater, watch = Updater(DeadTokenBot(), asyncio.Queue()), PollingWatch(lambda: updater.running)
         await updater.initialize()
         await updater.start_polling(poll_interval=0)
         assert watch.failure() is None and watch.task is not None  # 找到了轮询任务
@@ -297,9 +316,9 @@ def test_heartbeat_stops_and_app_stops_when_polling_dies(tmp_path, monkeypatch):
 
 
 def test_main_exits_with_a_message_when_the_token_is_rejected(monkeypatch):
-    def fake_build(token, group_map, api_url=None):
+    def fake_build(token, *args):
         def run_polling(**kwargs):
-            raise InvalidToken("Unauthorized")
+            raise InvalidToken(f"The token `{token}` was rejected by the server.")  # 库的报错原文带 token
 
         return SimpleNamespace(run_polling=run_polling)
 
@@ -308,7 +327,26 @@ def test_main_exits_with_a_message_when_the_token_is_rejected(monkeypatch):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:FAKE")
     with pytest.raises(SystemExit, match="rejected TELEGRAM_BOT_TOKEN") as exc:
         botmod.main()
-    assert "123456:FAKE" not in str(exc.value)
+    assert "FAKE" not in str(exc.value)
+
+
+def test_crash_is_logged_through_the_redacting_formatter(monkeypatch, capsys):
+    # TELEGRAM_API_URL 漏了 /bot 时 token 被拼到端口后面，出现在报错里：不能由 Python 直接打印堆栈
+    def fake_build(token, *args):
+        raise ValueError(f"Invalid port: '8081{token}'")
+
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [])  # 让 configure_logging 真的装上自己的输出
+    monkeypatch.setattr(root, "level", root.level)
+    monkeypatch.setattr(botmod, "build_application", fake_build)
+    monkeypatch.setattr(botmod, "load_dotenv", lambda: None)
+    monkeypatch.delenv("CHANNEL_GROUP_MAP", raising=False)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:FAKE")
+    with pytest.raises(SystemExit) as exc:
+        botmod.main()
+    err = capsys.readouterr().err
+    assert exc.value.code == 1
+    assert "crashed" in err and "Invalid port: '8081***'" in err and "FAKE" not in err
 
 
 def test_token_is_redacted_from_log_output_including_tracebacks():
@@ -335,7 +373,7 @@ def test_main_configures_redacting_logging(monkeypatch):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", " 123456:FAKE ")
     monkeypatch.setenv("LOG_LEVEL", "debug")
     botmod.main()
-    assert seen == {"level": "debug", "token": "123456:FAKE"}
+    assert seen == {"level": "DEBUG", "token": "123456:FAKE"}
 
 
 def test_user_names_cannot_forge_log_lines(caplog):
@@ -343,3 +381,151 @@ def test_user_names_cannot_forge_log_lines(caplog):
     caplog.set_level(logging.INFO)
     run(change("member", "kicked", name="Evil\n2026-01-01 INFO ban_sync_bot.bot: Synced fake"), FakeBot())
     assert caplog.records and not any("\n" in r.getMessage() for r in caplog.records)
+
+
+def test_temporary_ban_keeps_its_end_date():
+    until = NOW + datetime.timedelta(days=3)
+    bot = FakeBot()
+    assert run(change("member", "kicked", until=until), bot) == [("ban", LINKED, USER, True)]
+    assert bot.until == [until]
+
+
+def test_permanent_ban_has_no_end_date():
+    bot = FakeBot()
+    run(change("member", "kicked"), bot)
+    assert bot.until == [None]
+
+
+def test_almost_expired_ban_does_not_become_permanent():
+    # 离现在不到 30 秒的期限会被 Telegram 当成永久封禁
+    bot = FakeBot()
+    run(change("member", "kicked", until=datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=10)), bot)
+    assert bot.until[0] - datetime.datetime.now(datetime.UTC) > datetime.timedelta(seconds=40)
+
+
+def test_expired_ban_is_not_synced():
+    assert run(change("member", "kicked", until=NOW - datetime.timedelta(hours=1)), FakeBot()) == []
+
+
+def test_changed_ban_end_date_is_synced():
+    # 限时封禁改成永久
+    bot = FakeBot()
+    old_until = NOW + datetime.timedelta(days=1)
+    assert run(change("kicked", "kicked", old_until=old_until), bot) == [("ban", LINKED, USER, True)]
+    assert bot.until == [None]
+
+
+def test_channels_outside_the_allow_list_are_ignored():
+    bot = FakeBot()
+    assert run(change("member", "kicked"), bot, allowed_channels={-1009}) == []
+    assert bot.calls == []
+    assert run(change("member", "kicked"), bot, allowed_channels={CHANNEL}) == [("ban", LINKED, USER, True)]
+
+
+@pytest.mark.parametrize("bot,reason", [(FakeBot(fail=True), "Not enough rights"), (FakeBot(linked=None), "没找到")])
+def test_failure_is_reported_to_the_notify_chat(bot, reason):
+    run(change("member", "kicked"), bot, notify_chat_id=77)
+    [(chat_id, text)] = bot.messages
+    assert chat_id == 77 and reason in text and str(USER) in text and str(CHANNEL) in text
+
+
+def test_no_notice_without_notify_chat_or_on_success():
+    failing, working = FakeBot(fail=True), FakeBot()
+    run(change("member", "kicked"), failing)
+    run(change("member", "kicked"), working, notify_chat_id=77)
+    assert failing.messages == working.messages == []
+
+
+def test_failed_notice_is_only_logged(caplog):
+    bot = FakeBot(fail=True)
+
+    async def refuse(chat_id, text):
+        raise Forbidden("bot can't initiate conversation with a user")
+
+    bot.send_message = refuse
+    run(change("member", "kicked"), bot, notify_chat_id=77)
+    assert "Cannot send the failure notice" in caplog.text
+
+
+class TwoUpdatesBot(DeadTokenBot):
+    """第一次 getUpdates 返回两条更新；记下每次请求的 offset（大于更新编号 = 已确认）。"""
+
+    def __init__(self):
+        self.offsets = []
+
+    async def get_updates(self, offset=None, **kwargs):
+        self.offsets.append(offset)
+        await asyncio.sleep(0)
+        return [Update(update_id=1), Update(update_id=2)] if len(self.offsets) == 1 else []
+
+
+@pytest.mark.parametrize("processed,confirmed", [(1, False), (2, True)])
+def test_updates_are_confirmed_only_after_processing(processed, confirmed):
+    # 用库里真的 Updater：停止时没处理完的更新不能确认，否则重启后收不到，封禁就丢了
+    async def scenario():
+        bot, queue = TwoUpdatesBot(), AckAfterProcessingQueue()
+        updater = Updater(bot, queue)
+        await updater.initialize()
+        await updater.start_polling(poll_interval=0)
+        for _ in range(processed):
+            await queue.get()
+            queue.task_done()
+        await asyncio.sleep(0.01)
+        await updater.stop()
+        return bot.offsets
+
+    offsets = asyncio.run(scenario())
+    assert (max(offsets) == 3) is confirmed
+    assert confirmed or set(offsets) == {0}
+
+
+def test_application_uses_the_confirming_queue():
+    assert isinstance(build_application("123456:FAKE", {}).update_queue, AckAfterProcessingQueue)
+
+
+def test_stopping_interrupts_the_retry_wait(monkeypatch):
+    monkeypatch.setattr(botmod, "_sleep", asyncio.sleep)  # 真的等：不被打断的话要 50 秒
+
+    async def scenario():
+        stopping = asyncio.Event()
+
+        async def limited():
+            asyncio.get_running_loop().call_soon(stopping.set)
+            raise RetryAfter(50)
+
+        with pytest.raises(StoppingError):
+            await asyncio.wait_for(call_with_retry("x", limited, stopping), 2)
+
+    asyncio.run(scenario())
+
+
+def test_interrupted_sync_is_not_reported_as_failed(caplog):
+    stopping = asyncio.Event()
+    stopping.set()
+    bot = FakeBot(errors=[RetryAfter(50)])
+    run(change("member", "kicked"), bot, stopping=stopping, notify_chat_id=77)
+    assert "sends it again after the restart" in caplog.text
+    assert "Failed to sync" not in caplog.text and bot.messages == []
+
+
+def test_polling_watch_notices_polling_that_died_before_the_first_check():
+    async def scenario():
+        started = False
+        watch = PollingWatch(lambda: started)
+        assert watch.failure() is None  # 轮询还没启动，不算失败
+        started = True
+        return watch.failure()
+
+    assert asyncio.run(scenario()) is not None
+
+
+def test_unreachable_telegram_at_startup_is_logged(monkeypatch, caplog):
+    # 库按 bootstrap_retries 重试时什么都不记
+    async def unreachable(self):
+        raise NetworkError("httpx.ConnectError: ")
+
+    app = build_application("123456:FAKE", {})
+    monkeypatch.setattr(type(app).__mro__[1], "initialize", unreachable)
+    with pytest.raises(NetworkError):
+        asyncio.run(app.initialize())
+    assert "Cannot reach Telegram to start" in caplog.text
