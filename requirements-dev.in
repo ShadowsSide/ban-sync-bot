@@ -2,7 +2,7 @@
 -c requirements.txt
 -r requirements.in
 pytest>=8
-ruff>=0.6
+ruff>=0.17.8
 pip-tools>=7.4
 # workflow 检查（workflow-lint.yml 和 pre-commit 用同一份版本）。actionlint 不放这里：
 # actionlint-py 只有源码包、shellcheck-py 没有 Linux arm64 轮子，安装时会另外下载不受哈希校验的二进制，
